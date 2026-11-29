@@ -86,26 +86,39 @@ def _parse_utc(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def _field_interval(field: str, unit_minutes: float) -> float | None:
+    """Return the repeat interval of a cron field, or None when it is fixed."""
+    if field == "*":
+        return unit_minutes
+    if field.startswith("*/"):
+        return max(int(field[2:] or 1), 1) * unit_minutes
+    if "," in field:
+        values = sorted(int(part) for part in field.split(",") if part.isdigit())
+        if len(values) > 1:
+            return min(right - left for left, right in zip(values, values[1:])) * unit_minutes
+    return None
+
+
 def _cron_interval_hours(crons: list[str]) -> float:
-    """Estimate the shortest repeat interval from simple 5-field cron expressions."""
-    shortest = 24.0 * 31
+    """Estimate the shortest repeat interval from 5- or 6-field cron expressions."""
+    shortest = 31 * 24.0
     for cron in crons:
         fields = cron.split()
+        if len(fields) == 6:
+            fields = fields[1:]
         if len(fields) != 5:
             continue
         minute, hour, dom, _month, dow = fields
-        if "/" in minute:
-            step = max(int(minute.rsplit("/", 1)[-1] or 1), 1)
-            hours = 1.0 / step
-        elif "/" in hour:
-            step = max(int(hour.rsplit("/", 1)[-1] or 1), 1)
-            hours = 24.0 / step
-        elif dow != "*":
-            hours = 7.0 * 24.0
-        elif dom != "*":
-            hours = 31.0 * 24.0
-        else:
-            hours = 24.0
+        candidates = [
+            _field_interval(minute, 1.0),
+            _field_interval(hour, 60.0),
+        ]
+        if dow != "*":
+            candidates.append(7 * 24 * 60.0)
+        if dom != "*":
+            candidates.append(31 * 24 * 60.0)
+        values = [value for value in candidates if value is not None]
+        hours = (min(values) / 60.0) if values else 24.0
         shortest = min(shortest, hours)
     return shortest
 
@@ -124,7 +137,7 @@ def _scheduled_workflow_issues(
     issues: list[str] = []
     for wf in payload.get("workflows", []):
         path = wf.get("path") or ""
-        if not path.startswith(".github/workflows/") or wf.get("state") != "active":
+        if not path.startswith(".github/workflows/"):
             continue
         rc, content = _gh_json_status(
             ["api", f"repos/{slug}/contents/{path}"],
@@ -140,6 +153,11 @@ def _scheduled_workflow_issues(
         if not crons:
             continue
         name = wf.get("name") or path
+        if wf.get("state") == "disabled_inactivity":
+            issues.append(f"scheduled workflow '{name}' is disabled by inactivity")
+            continue
+        if wf.get("state") != "active":
+            continue
         expected_hours = _cron_interval_hours(crons)
         max_age = max(expected_hours * 1.5, 2.0)
         rc, runs = _gh_json_status(
