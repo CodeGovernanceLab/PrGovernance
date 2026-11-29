@@ -98,6 +98,45 @@ class InitRepoAndAuditTests(unittest.TestCase):
         self.assertIn("missing .githooks", priv.issues)
         self.assertIn("missing .pre-commit-config.yaml", priv.issues)
 
+    def test_audit_flags_high_alerts_and_stale_schedule(self):
+        finding = evaluate_repo_snapshot(
+            repo="QuantStrategyLab/Example",
+            archived=False,
+            visibility="public",
+            has_agents_md=True,
+            has_claude_md=True,
+            has_branch_protection=True,
+            pinned_shas=["b" * 40],
+            canonical_sha="b" * 40,
+            oversized_files=[],
+            open_high_alerts=3,
+            has_scheduled_workflows=True,
+            last_successful_schedule_age_hours=72.0,
+        )
+        self.assertIsNotNone(finding)
+        assert finding is not None
+        self.assertIn("3 open high/critical code-scanning alert(s)", finding.issues)
+        self.assertTrue(any("72.0h old" in issue for issue in finding.issues))
+
+        never_succeeded = evaluate_repo_snapshot(
+            repo="QuantStrategyLab/Other",
+            archived=False,
+            visibility="public",
+            has_agents_md=True,
+            has_claude_md=True,
+            has_branch_protection=True,
+            pinned_shas=["b" * 40],
+            canonical_sha="b" * 40,
+            oversized_files=[],
+            open_high_alerts=0,
+            has_scheduled_workflows=True,
+            last_successful_schedule_age_hours=None,
+        )
+        self.assertIsNotNone(never_succeeded)
+        assert never_succeeded is not None
+        self.assertIn("no successful scheduled workflow run found", never_succeeded.issues)
+        self.assertFalse(any("code-scanning" in issue for issue in never_succeeded.issues))
+
     def test_private_scaffold_copies_merge_gate_and_local_tool_audit(self):
         import shutil
         import subprocess
