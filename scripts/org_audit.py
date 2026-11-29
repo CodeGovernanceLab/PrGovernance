@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -35,6 +36,8 @@ def evaluate_repo_snapshot(
     max_file_bytes: int = 40960,
     has_githooks: bool | None = None,
     has_precommit: bool | None = None,
+    open_high_alerts: int | None = None,
+    schedule_issues: tuple[str, ...] = (),
 ) -> RepoFinding | None:
     """Evaluate a repository snapshot and return drift/monolith findings if any."""
     if archived:
@@ -59,6 +62,9 @@ def evaluate_repo_snapshot(
             issues.append("missing .githooks")
         if has_precommit is False:
             issues.append("missing .pre-commit-config.yaml")
+    if open_high_alerts is not None and open_high_alerts > 0:
+        issues.append(f"{open_high_alerts} open high/critical code-scanning alert(s)")
+    issues.extend(schedule_issues)
     big = [f"{p} ({sz // 1024}KB)" for p, sz in oversized_files if sz >= max_file_bytes]
     if big:
         issues.append(f"monolith files >=40KB: {', '.join(big[:5])}")
@@ -74,6 +80,90 @@ def _gh_json_status(args: list[str], runner: Callable[..., subprocess.CompletedP
     except json.JSONDecodeError:
         return res.returncode, None
 
+
+
+def _parse_utc(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _scheduled_workflow_issues(
+    slug: str,
+    runner: Callable[..., subprocess.CompletedProcess],
+) -> tuple[str, ...]:
+    """Report scheduled workflows that are disabled, failing or long silent."""
+    rc, pages = _gh_json_status(
+        ["api", "--paginate", "--slurp", f"repos/{slug}/actions/workflows?per_page=100"],
+        runner,
+    )
+    if rc != 0 or not isinstance(pages, list):
+        return ()
+    workflows = [wf for page in pages if isinstance(page, dict) for wf in page.get("workflows", [])]
+    issues: list[str] = []
+    for wf in workflows:
+        path = wf.get("path") or ""
+        if not path.startswith(".github/workflows/"):
+            continue
+        rc, content = _gh_json_status(
+            ["api", f"repos/{slug}/contents/{path}"],
+            runner,
+        )
+        if rc != 0 or not isinstance(content, dict) or not content.get("content"):
+            continue
+        try:
+            text = base64.b64decode(content["content"]).decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        if not re.search(r"(?m)^\s*schedule\s*:", text):
+            continue
+        name = wf.get("name") or path
+        if wf.get("state") == "disabled_inactivity":
+            issues.append(f"scheduled workflow '{name}' is disabled by inactivity")
+            continue
+        if wf.get("state") != "active":
+            continue
+        rc, runs = _gh_json_status(
+            ["api", f"repos/{slug}/actions/runs?event=schedule&per_page=1&workflow_id={wf.get('id')}"],
+            runner,
+        )
+        if rc != 0 or not isinstance(runs, dict):
+            continue
+        rows = runs.get("workflow_runs", [])
+        if not rows:
+            issues.append(f"scheduled workflow '{name}' has no scheduled run")
+            continue
+        latest = rows[0]
+        conclusion = latest.get("conclusion")
+        if conclusion in {"failure", "timed_out", "cancelled", "startup_failure"}:
+            issues.append(f"scheduled workflow '{name}' last run was {conclusion}")
+        stamp = latest.get("updated_at") or latest.get("created_at")
+        if stamp:
+            age_days = (datetime.now(timezone.utc) - _parse_utc(stamp)).total_seconds() / 86400
+            if age_days > 40:
+                issues.append(f"scheduled workflow '{name}' has not run for {age_days:.0f} days")
+    return tuple(issues)
+
+
+def _open_high_alerts(
+    slug: str,
+    runner: Callable[..., subprocess.CompletedProcess],
+) -> int | None:
+    rc, pages = _gh_json_status(
+        [
+            "api",
+            "--paginate",
+            "--slurp",
+            f"repos/{slug}/code-scanning/alerts?state=open&per_page=100",
+        ],
+        runner,
+    )
+    if rc != 0 or not isinstance(pages, list):
+        return None
+    alerts = [alert for page in pages if isinstance(page, list) for alert in page]
+    return sum(
+        1
+        for alert in alerts
+        if (alert.get("rule") or {}).get("security_severity_level") in {"high", "critical"}
+    )
 
 def audit_namespace(
     owner: str,
@@ -115,6 +205,8 @@ def audit_namespace(
                     pinned_shas.extend(PIN_RE.findall(text))
 
         oversized = [(p, sz) for p, sz in paths.items() if p.endswith((".py", ".ts", ".js", ".vue", ".java")) and sz >= 40960]
+        schedule_issues = _scheduled_workflow_issues(slug, runner)
+        high_alerts = _open_high_alerts(slug, runner)
         finding = evaluate_repo_snapshot(
             repo=slug,
             archived=False,
@@ -125,6 +217,8 @@ def audit_namespace(
             pinned_shas=pinned_shas,
             canonical_sha=canonical_sha,
             oversized_files=oversized,
+            open_high_alerts=high_alerts,
+            schedule_issues=schedule_issues,
         )
         if finding:
             findings.append(finding)
