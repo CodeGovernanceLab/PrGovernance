@@ -110,13 +110,12 @@ class InitRepoAndAuditTests(unittest.TestCase):
             canonical_sha="b" * 40,
             oversized_files=[],
             open_high_alerts=3,
-            has_scheduled_workflows=True,
-            last_successful_schedule_age_hours=72.0,
+            schedule_issues=("scheduled workflow 'weekly' last succeeded 72.0h ago",),
         )
         self.assertIsNotNone(finding)
         assert finding is not None
         self.assertIn("3 open high/critical code-scanning alert(s)", finding.issues)
-        self.assertTrue(any("72.0h old" in issue for issue in finding.issues))
+        self.assertIn("scheduled workflow 'weekly' last succeeded 72.0h ago", finding.issues)
 
         never_succeeded = evaluate_repo_snapshot(
             repo="QuantStrategyLab/Other",
@@ -129,12 +128,11 @@ class InitRepoAndAuditTests(unittest.TestCase):
             canonical_sha="b" * 40,
             oversized_files=[],
             open_high_alerts=0,
-            has_scheduled_workflows=True,
-            last_successful_schedule_age_hours=None,
+            schedule_issues=("scheduled workflow 'nightly' has no successful run",),
         )
         self.assertIsNotNone(never_succeeded)
         assert never_succeeded is not None
-        self.assertIn("no successful scheduled workflow run found", never_succeeded.issues)
+        self.assertIn("scheduled workflow 'nightly' has no successful run", never_succeeded.issues)
         self.assertFalse(any("code-scanning" in issue for issue in never_succeeded.issues))
 
     def test_private_scaffold_copies_merge_gate_and_local_tool_audit(self):

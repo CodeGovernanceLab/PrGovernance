@@ -37,9 +37,7 @@ def evaluate_repo_snapshot(
     has_githooks: bool | None = None,
     has_precommit: bool | None = None,
     open_high_alerts: int | None = None,
-    has_scheduled_workflows: bool = False,
-    last_successful_schedule_age_hours: float | None = None,
-    max_schedule_age_hours: float = 48.0,
+    schedule_issues: tuple[str, ...] = (),
 ) -> RepoFinding | None:
     """Evaluate a repository snapshot and return drift/monolith findings if any."""
     if archived:
@@ -66,14 +64,7 @@ def evaluate_repo_snapshot(
             issues.append("missing .pre-commit-config.yaml")
     if open_high_alerts is not None and open_high_alerts > 0:
         issues.append(f"{open_high_alerts} open high/critical code-scanning alert(s)")
-    if has_scheduled_workflows:
-        if last_successful_schedule_age_hours is None:
-            issues.append("no successful scheduled workflow run found")
-        elif last_successful_schedule_age_hours > max_schedule_age_hours:
-            issues.append(
-                f"last successful scheduled run is {last_successful_schedule_age_hours:.1f}h old "
-                f"(limit {max_schedule_age_hours:.0f}h)"
-            )
+    issues.extend(schedule_issues)
     big = [f"{p} ({sz // 1024}KB)" for p, sz in oversized_files if sz >= max_file_bytes]
     if big:
         issues.append(f"monolith files >=40KB: {', '.join(big[:5])}")
@@ -95,29 +86,52 @@ def _parse_utc(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def _schedule_snapshot(
+def _scheduled_workflow_issues(
     slug: str,
     runner: Callable[..., subprocess.CompletedProcess],
-) -> tuple[bool, float | None]:
-    """Return whether scheduled workflows exist and the age of the latest success."""
-    rc, latest = _gh_json_status(
-        ["api", f"repos/{slug}/actions/runs?event=schedule&per_page=1"],
+    max_age_hours: float = 48.0,
+) -> tuple[str, ...]:
+    """Report every scheduled workflow whose latest success is missing or stale."""
+    rc, payload = _gh_json_status(
+        ["api", f"repos/{slug}/actions/workflows?per_page=100"],
         runner,
     )
-    if rc != 0 or not isinstance(latest, dict) or not latest.get("total_count"):
-        return False, None
-    rc, success = _gh_json_status(
-        ["api", f"repos/{slug}/actions/runs?event=schedule&status=success&per_page=1"],
-        runner,
-    )
-    runs = success.get("workflow_runs", []) if isinstance(success, dict) else []
-    if not runs:
-        return True, None
-    stamp = runs[0].get("updated_at") or runs[0].get("created_at")
-    if not stamp:
-        return True, None
-    age = (datetime.now(timezone.utc) - _parse_utc(stamp)).total_seconds() / 3600
-    return True, max(age, 0.0)
+    if rc != 0 or not isinstance(payload, dict):
+        return ()
+    issues: list[str] = []
+    for wf in payload.get("workflows", []):
+        path = wf.get("path") or ""
+        if not path.startswith(".github/workflows/") or wf.get("state") != "active":
+            continue
+        rc, content = _gh_json_status(
+            ["api", f"repos/{slug}/contents/{path}", "--jq", ".content"],
+            runner,
+        )
+        if rc != 0 or not isinstance(content, str):
+            continue
+        try:
+            text = base64.b64decode(content).decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        if not re.search(r"(?m)^\s*schedule\s*:", text):
+            continue
+        name = wf.get("name") or path
+        rc, runs = _gh_json_status(
+            ["api", f"repos/{slug}/actions/runs?event=schedule&status=success&per_page=1&workflow_id={wf.get('id')}"],
+            runner,
+        )
+        rows = runs.get("workflow_runs", []) if isinstance(runs, dict) else []
+        if not rows:
+            issues.append(f"scheduled workflow '{name}' has no successful run")
+            continue
+        stamp = rows[0].get("updated_at") or rows[0].get("created_at")
+        if not stamp:
+            issues.append(f"scheduled workflow '{name}' has no successful run timestamp")
+            continue
+        age = (datetime.now(timezone.utc) - _parse_utc(stamp)).total_seconds() / 3600
+        if age > max_age_hours:
+            issues.append(f"scheduled workflow '{name}' last succeeded {age:.1f}h ago")
+    return tuple(issues)
 
 
 def _open_high_alerts(
@@ -125,7 +139,14 @@ def _open_high_alerts(
     runner: Callable[..., subprocess.CompletedProcess],
 ) -> int | None:
     rc, alerts = _gh_json_status(
-        ["api", f"repos/{slug}/code-scanning/alerts?state=open&per_page=100"],
+        [
+            "api",
+            "--paginate",
+            "--slurp",
+            "--jq",
+            "add",
+            f"repos/{slug}/code-scanning/alerts?state=open&per_page=100",
+        ],
         runner,
     )
     if rc != 0 or not isinstance(alerts, list):
@@ -135,7 +156,6 @@ def _open_high_alerts(
         for alert in alerts
         if (alert.get("rule") or {}).get("security_severity_level") in {"high", "critical"}
     )
-
 
 def audit_namespace(
     owner: str,
@@ -177,7 +197,7 @@ def audit_namespace(
                     pinned_shas.extend(PIN_RE.findall(text))
 
         oversized = [(p, sz) for p, sz in paths.items() if p.endswith((".py", ".ts", ".js", ".vue", ".java")) and sz >= 40960]
-        has_schedule, schedule_age = _schedule_snapshot(slug, runner)
+        schedule_issues = _scheduled_workflow_issues(slug, runner)
         high_alerts = _open_high_alerts(slug, runner)
         finding = evaluate_repo_snapshot(
             repo=slug,
@@ -190,8 +210,7 @@ def audit_namespace(
             canonical_sha=canonical_sha,
             oversized_files=oversized,
             open_high_alerts=high_alerts,
-            has_scheduled_workflows=has_schedule,
-            last_successful_schedule_age_hours=schedule_age,
+            schedule_issues=schedule_issues,
         )
         if finding:
             findings.append(finding)
