@@ -86,10 +86,33 @@ def _parse_utc(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def _cron_interval_hours(crons: list[str]) -> float:
+    """Estimate the shortest repeat interval from simple 5-field cron expressions."""
+    shortest = 24.0 * 31
+    for cron in crons:
+        fields = cron.split()
+        if len(fields) != 5:
+            continue
+        minute, hour, dom, _month, dow = fields
+        if "/" in minute:
+            step = max(int(minute.rsplit("/", 1)[-1] or 1), 1)
+            hours = 1.0 / step
+        elif "/" in hour:
+            step = max(int(hour.rsplit("/", 1)[-1] or 1), 1)
+            hours = 24.0 / step
+        elif dow != "*":
+            hours = 7.0 * 24.0
+        elif dom != "*":
+            hours = 31.0 * 24.0
+        else:
+            hours = 24.0
+        shortest = min(shortest, hours)
+    return shortest
+
+
 def _scheduled_workflow_issues(
     slug: str,
     runner: Callable[..., subprocess.CompletedProcess],
-    max_age_hours: float = 48.0,
 ) -> tuple[str, ...]:
     """Report every scheduled workflow whose latest success is missing or stale."""
     rc, payload = _gh_json_status(
@@ -104,18 +127,21 @@ def _scheduled_workflow_issues(
         if not path.startswith(".github/workflows/") or wf.get("state") != "active":
             continue
         rc, content = _gh_json_status(
-            ["api", f"repos/{slug}/contents/{path}", "--jq", ".content"],
+            ["api", f"repos/{slug}/contents/{path}"],
             runner,
         )
-        if rc != 0 or not isinstance(content, str):
+        if rc != 0 or not isinstance(content, dict) or not content.get("content"):
             continue
         try:
-            text = base64.b64decode(content).decode("utf-8", errors="ignore")
+            text = base64.b64decode(content["content"]).decode("utf-8", errors="ignore")
         except Exception:
             continue
-        if not re.search(r"(?m)^\s*schedule\s*:", text):
+        crons = re.findall(r"(?m)^\s*-\s*cron:\s*['\"]?([^'\"\n]+)", text)
+        if not crons:
             continue
         name = wf.get("name") or path
+        expected_hours = _cron_interval_hours(crons)
+        max_age = max(expected_hours * 1.5, 2.0)
         rc, runs = _gh_json_status(
             ["api", f"repos/{slug}/actions/runs?event=schedule&status=success&per_page=1&workflow_id={wf.get('id')}"],
             runner,
@@ -129,8 +155,11 @@ def _scheduled_workflow_issues(
             issues.append(f"scheduled workflow '{name}' has no successful run timestamp")
             continue
         age = (datetime.now(timezone.utc) - _parse_utc(stamp)).total_seconds() / 3600
-        if age > max_age_hours:
-            issues.append(f"scheduled workflow '{name}' last succeeded {age:.1f}h ago")
+        if age > max_age:
+            issues.append(
+                f"scheduled workflow '{name}' last succeeded {age:.1f}h ago "
+                f"(expected every {expected_hours:.0f}h)"
+            )
     return tuple(issues)
 
 
@@ -138,19 +167,18 @@ def _open_high_alerts(
     slug: str,
     runner: Callable[..., subprocess.CompletedProcess],
 ) -> int | None:
-    rc, alerts = _gh_json_status(
+    rc, pages = _gh_json_status(
         [
             "api",
             "--paginate",
             "--slurp",
-            "--jq",
-            "add",
             f"repos/{slug}/code-scanning/alerts?state=open&per_page=100",
         ],
         runner,
     )
-    if rc != 0 or not isinstance(alerts, list):
+    if rc != 0 or not isinstance(pages, list):
         return None
+    alerts = [alert for page in pages if isinstance(page, list) for alert in page]
     return sum(
         1
         for alert in alerts
