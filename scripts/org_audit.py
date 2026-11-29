@@ -86,50 +86,11 @@ def _parse_utc(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def _field_interval(field: str, unit_minutes: float, period: int) -> float | None:
-    """Return the longest gap of a cron field, or None when it is fixed."""
-    if field == "*":
-        return unit_minutes
-    if field.startswith("*/"):
-        return max(int(field[2:] or 1), 1) * unit_minutes
-    if "," in field:
-        values = sorted({int(part) for part in field.split(",") if part.isdigit()})
-        if len(values) > 1:
-            gaps = [right - left for left, right in zip(values, values[1:])]
-            gaps.append(period - values[-1] + values[0])
-            return max(gaps) * unit_minutes
-    return None
-
-
-def _cron_interval_hours(crons: list[str]) -> float:
-    """Estimate the shortest repeat interval from 5- or 6-field cron expressions."""
-    shortest = 31 * 24.0
-    for cron in crons:
-        fields = cron.split()
-        if len(fields) == 6:
-            fields = fields[1:]
-        if len(fields) != 5:
-            continue
-        minute, hour, dom, _month, dow = fields
-        candidates = [
-            _field_interval(minute, 1.0, 60),
-            _field_interval(hour, 60.0, 24),
-        ]
-        if dow != "*":
-            candidates.append(7 * 24 * 60.0)
-        if dom != "*":
-            candidates.append(31 * 24 * 60.0)
-        values = [value for value in candidates if value is not None]
-        hours = (min(values) / 60.0) if values else 24.0
-        shortest = min(shortest, hours)
-    return shortest
-
-
 def _scheduled_workflow_issues(
     slug: str,
     runner: Callable[..., subprocess.CompletedProcess],
 ) -> tuple[str, ...]:
-    """Report every scheduled workflow whose latest success is missing or stale."""
+    """Report scheduled workflows that are disabled, failing or long silent."""
     rc, pages = _gh_json_status(
         ["api", "--paginate", "--slurp", f"repos/{slug}/actions/workflows?per_page=100"],
         runner,
@@ -152,8 +113,7 @@ def _scheduled_workflow_issues(
             text = base64.b64decode(content["content"]).decode("utf-8", errors="ignore")
         except Exception:
             continue
-        crons = re.findall(r"(?m)^\s*-\s*cron:\s*['\"]?([^'\"\n]+)", text)
-        if not crons:
+        if not re.search(r"(?m)^\s*schedule\s*:", text):
             continue
         name = wf.get("name") or path
         if wf.get("state") == "disabled_inactivity":
@@ -161,26 +121,25 @@ def _scheduled_workflow_issues(
             continue
         if wf.get("state") != "active":
             continue
-        expected_hours = _cron_interval_hours(crons)
-        max_age = max(expected_hours * 1.5, 2.0)
         rc, runs = _gh_json_status(
-            ["api", f"repos/{slug}/actions/runs?event=schedule&status=success&per_page=1&workflow_id={wf.get('id')}"],
+            ["api", f"repos/{slug}/actions/runs?event=schedule&per_page=1&workflow_id={wf.get('id')}"],
             runner,
         )
-        rows = runs.get("workflow_runs", []) if isinstance(runs, dict) else []
+        if rc != 0 or not isinstance(runs, dict):
+            continue
+        rows = runs.get("workflow_runs", [])
         if not rows:
-            issues.append(f"scheduled workflow '{name}' has no successful run")
+            issues.append(f"scheduled workflow '{name}' has no scheduled run")
             continue
-        stamp = rows[0].get("updated_at") or rows[0].get("created_at")
-        if not stamp:
-            issues.append(f"scheduled workflow '{name}' has no successful run timestamp")
-            continue
-        age = (datetime.now(timezone.utc) - _parse_utc(stamp)).total_seconds() / 3600
-        if age > max_age:
-            issues.append(
-                f"scheduled workflow '{name}' last succeeded {age:.1f}h ago "
-                f"(expected every {expected_hours:.0f}h)"
-            )
+        latest = rows[0]
+        conclusion = latest.get("conclusion")
+        if conclusion in {"failure", "timed_out", "cancelled", "startup_failure"}:
+            issues.append(f"scheduled workflow '{name}' last run was {conclusion}")
+        stamp = latest.get("updated_at") or latest.get("created_at")
+        if stamp:
+            age_days = (datetime.now(timezone.utc) - _parse_utc(stamp)).total_seconds() / 86400
+            if age_days > 40:
+                issues.append(f"scheduled workflow '{name}' has not run for {age_days:.0f} days")
     return tuple(issues)
 
 

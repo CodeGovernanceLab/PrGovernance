@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from scripts.init_repo import scaffold_repo
-from scripts.org_audit import _cron_interval_hours, evaluate_repo_snapshot
+from scripts.org_audit import evaluate_repo_snapshot
 
 
 class InitRepoAndAuditTests(unittest.TestCase):
@@ -97,14 +97,6 @@ class InitRepoAndAuditTests(unittest.TestCase):
         assert priv is not None
         self.assertIn("missing .githooks", priv.issues)
         self.assertIn("missing .pre-commit-config.yaml", priv.issues)
-
-    def test_cron_interval_estimates_daily_weekly_and_frequent(self):
-        self.assertEqual(_cron_interval_hours(["17 3 * * 1"]), 168.0)
-        self.assertEqual(_cron_interval_hours(["0 6 * * *"]), 24.0)
-        self.assertEqual(_cron_interval_hours(["*/15 * * * *"]), 0.25)
-        self.assertEqual(_cron_interval_hours(["0 * * * *"]), 1.0)
-        self.assertEqual(_cron_interval_hours(["0 9,18 * * *"]), 15.0)
-        self.assertEqual(_cron_interval_hours(["0 */12 * * *"]), 12.0)
 
     def test_audit_flags_high_alerts_and_stale_schedule(self):
         finding = evaluate_repo_snapshot(
