@@ -86,16 +86,18 @@ def _parse_utc(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def _field_interval(field: str, unit_minutes: float) -> float | None:
-    """Return the repeat interval of a cron field, or None when it is fixed."""
+def _field_interval(field: str, unit_minutes: float, period: int) -> float | None:
+    """Return the longest gap of a cron field, or None when it is fixed."""
     if field == "*":
         return unit_minutes
     if field.startswith("*/"):
         return max(int(field[2:] or 1), 1) * unit_minutes
     if "," in field:
-        values = sorted(int(part) for part in field.split(",") if part.isdigit())
+        values = sorted({int(part) for part in field.split(",") if part.isdigit()})
         if len(values) > 1:
-            return min(right - left for left, right in zip(values, values[1:])) * unit_minutes
+            gaps = [right - left for left, right in zip(values, values[1:])]
+            gaps.append(period - values[-1] + values[0])
+            return max(gaps) * unit_minutes
     return None
 
 
@@ -110,8 +112,8 @@ def _cron_interval_hours(crons: list[str]) -> float:
             continue
         minute, hour, dom, _month, dow = fields
         candidates = [
-            _field_interval(minute, 1.0),
-            _field_interval(hour, 60.0),
+            _field_interval(minute, 1.0, 60),
+            _field_interval(hour, 60.0, 24),
         ]
         if dow != "*":
             candidates.append(7 * 24 * 60.0)
@@ -128,14 +130,15 @@ def _scheduled_workflow_issues(
     runner: Callable[..., subprocess.CompletedProcess],
 ) -> tuple[str, ...]:
     """Report every scheduled workflow whose latest success is missing or stale."""
-    rc, payload = _gh_json_status(
-        ["api", f"repos/{slug}/actions/workflows?per_page=100"],
+    rc, pages = _gh_json_status(
+        ["api", "--paginate", "--slurp", f"repos/{slug}/actions/workflows?per_page=100"],
         runner,
     )
-    if rc != 0 or not isinstance(payload, dict):
+    if rc != 0 or not isinstance(pages, list):
         return ()
+    workflows = [wf for page in pages if isinstance(page, dict) for wf in page.get("workflows", [])]
     issues: list[str] = []
-    for wf in payload.get("workflows", []):
+    for wf in workflows:
         path = wf.get("path") or ""
         if not path.startswith(".github/workflows/"):
             continue
