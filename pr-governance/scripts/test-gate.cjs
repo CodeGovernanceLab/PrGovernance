@@ -307,6 +307,23 @@ test('a mild finding is advisory and does not block the gate', () => {
     'R1: advisory findings (P2)');
 });
 
+test('a partial or expired review never becomes advisory', () => {
+  const partial = receiptMarker(fixture(), { unresolved_findings: true, coverage: 'partial' });
+  partial.snapshot.comments.at(-1).body += '\n- **[LOW]** src/view.js: note\n';
+  assert.equal(evaluate(partial).review.reason, 'review_partial');
+
+  const expired = receiptMarker(fixture(), { unresolved_findings: true }, { updated: -200 * 3600 });
+  expired.snapshot.comments.at(-1).body += '\n- **[LOW]** src/view.js: note\n';
+  assert.equal(evaluate(expired).review.reason, 'review_expired');
+});
+
+test('the worst of the two severity sources decides', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body = f.snapshot.comments.at(-1).body.replace('"unresolved_findings":true',
+    '"unresolved_findings":true,"max_severity":"P3","findings":[{"severity":"P1"}]');
+  assert.equal(evaluate(f).review.reason, 'review_findings');
+});
+
 test('a severe finding still blocks', () => {
   const f = receiptMarker(fixture(), { unresolved_findings: true });
   f.snapshot.comments.at(-1).body += '\n- **[HIGH]** src/view.js: drops the lock\n';
@@ -345,10 +362,18 @@ test('a repository can stop blocking on review threads', () => {
     thread(f);
     return f;
   };
-  assert.equal(evaluate(build()).review.reason, 'review_threads');
+  const strict = evaluate(build());
+  assert.equal(strict.review.reason, 'review_threads');
+  assert.equal(strict.allowed, false);
+  assert.equal(strict.blocking_findings.length, 1);
+
   const relaxed = build();
   relaxed.policy.block_unresolved_threads = false;
-  assert.equal(evaluate(relaxed).review.reason, 'review_complete');
+  const result = evaluate(relaxed);
+  assert.equal(result.review.reason, 'review_complete');
+  assert.equal(result.allowed, true);
+  assert.deepEqual(result.blocking_findings, []);
+  assert.equal(result.statuses.find(status => status.context === 'risk-gate').state, 'success');
 });
 
 test('template comments cannot manufacture or hide headings', () => {
