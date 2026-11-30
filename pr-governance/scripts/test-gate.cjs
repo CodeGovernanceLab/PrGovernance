@@ -297,6 +297,60 @@ test('template detection accepts English and Chinese headings', () => {
   assert.equal(gate.completeTemplate(''), false);
 });
 
+test('a mild finding is advisory and does not block the gate', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body += '\n#### Findings\n- **[MEDIUM]** src/view.js: confirm the range\n';
+  const result = evaluate(f);
+  assert.equal(result.review.reason, 'review_advisory');
+  assert.equal(result.allowed, true);
+  assert.equal(result.statuses.find(status => status.context === 'risk-gate').description,
+    'R1: advisory findings (P2)');
+});
+
+test('a severe finding still blocks', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body += '\n- **[HIGH]** src/view.js: drops the lock\n';
+  assert.equal(evaluate(f).review.reason, 'review_findings');
+});
+
+test('structured severity wins over the prose and an absent severity blocks', () => {
+  const structured = receiptMarker(fixture(), { unresolved_findings: true });
+  structured.snapshot.comments.at(-1).body = structured.snapshot.comments.at(-1).body
+    .replace('"unresolved_findings":true', '"unresolved_findings":true,"findings":[{"severity":"P3"}]');
+  assert.equal(evaluate(structured).review.reason, 'review_advisory');
+
+  const unknown = receiptMarker(fixture(), { unresolved_findings: true });
+  unknown.snapshot.comments.at(-1).body = unknown.snapshot.comments.at(-1).body.replace('Review finished.', '');
+  assert.equal(evaluate(unknown).review.reason, 'review_findings');
+});
+
+test('the policy threshold moves what blocks', () => {
+  const make = () => {
+    const f = receiptMarker(fixture(), { unresolved_findings: true });
+    f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** src/view.js: confirm the range\n';
+    return f;
+  };
+  const strict = make();
+  strict.policy.blocking_severity = 'P2';
+  assert.equal(evaluate(strict).review.reason, 'review_findings');
+  // The value is the least severe level that still blocks.
+  const loose = make();
+  loose.policy.blocking_severity = 'P0';
+  assert.equal(evaluate(loose).review.reason, 'review_advisory');
+});
+
+test('a repository can stop blocking on review threads', () => {
+  const build = () => {
+    const f = receiptMarker(fixture());
+    thread(f);
+    return f;
+  };
+  assert.equal(evaluate(build()).review.reason, 'review_threads');
+  const relaxed = build();
+  relaxed.policy.block_unresolved_threads = false;
+  assert.equal(evaluate(relaxed).review.reason, 'review_complete');
+});
+
 test('template comments cannot manufacture or hide headings', () => {
   assert.equal(gate.completeTemplate('## AI\nCodex.\n<!-- unfinished\n## What changed\nHidden.\n## How verified\nHidden.'), false);
   assert.equal(gate.completeTemplate('## AI\nCodex.\n## W<!-- removed -->hat changed\nDetail.\n## How verified\nDetail.'), false);
