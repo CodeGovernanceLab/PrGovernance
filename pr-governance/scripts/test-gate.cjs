@@ -297,6 +297,58 @@ test('template detection accepts English and Chinese headings', () => {
   assert.equal(gate.completeTemplate(''), false);
 });
 
+test('an owner dismissal clears a findings verdict and names it on the gate', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  const record = labelEvent(f, { name: 'owner-review-dismissed' });
+  clearRecord(f, record);
+  const result = evaluate(f);
+  assert.equal(result.review.reason, 'review_dismissed');
+  assert.equal(result.allowed, true);
+  assert.deepEqual(result.blocking_findings, []);
+  assert.equal(result.dismissal.applied.event_id, record.id);
+  assert.equal(result.statuses.find(status => status.context === 'risk-gate').description,
+    'R1: owner dismissed reviewer findings');
+  assert.equal(result.statuses.find(status => status.context === 'review-dismissal').state, 'success');
+});
+
+test('a dismissal by anyone but the owner is ignored', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  const record = labelEvent(f, { name: 'owner-review-dismissed',
+    actor: { id: 4242, login: 'agent' } });
+  clearRecord(f, record);
+  const result = evaluate(f);
+  assert.equal(result.review.reason, 'review_findings');
+  assert.equal(result.allowed, false);
+  assert.equal(result.dismissal.applied, null);
+});
+
+test('a dismissal without the bound record on this head is ignored', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  labelEvent(f, { name: 'owner-review-dismissed' });
+  assert.equal(evaluate(f).review.reason, 'review_findings');
+});
+
+test('a dismissal never covers partial evidence, unresolved threads or a risk tier', () => {
+  const partial = receiptMarker(fixture(), { unresolved_findings: false, coverage: 'partial' });
+  const first = labelEvent(partial, { name: 'owner-review-dismissed' });
+  clearRecord(partial, first);
+  assert.equal(evaluate(partial).review.reason, 'review_partial');
+
+  const threaded = receiptMarker(fixture(), { unresolved_findings: true });
+  thread(threaded);
+  const second = labelEvent(threaded, { name: 'owner-review-dismissed' });
+  clearRecord(threaded, second);
+  assert.equal(evaluate(threaded).review.reason, 'review_threads');
+
+  const risky = receiptMarker(fixture({ path: 'config/settings.json' }), { unresolved_findings: true });
+  const third = labelEvent(risky, { name: 'owner-review-dismissed' });
+  clearRecord(risky, third);
+  const result = evaluate(risky);
+  assert.equal(result.review.reason, 'review_dismissed');
+  assert.equal(result.tier, 'R2');
+  assert.equal(result.allowed, false, 'the tier still needs its own clearing label');
+});
+
 test('template comments cannot manufacture or hide headings', () => {
   assert.equal(gate.completeTemplate('## AI\nCodex.\n<!-- unfinished\n## What changed\nHidden.\n## How verified\nHidden.'), false);
   assert.equal(gate.completeTemplate('## AI\nCodex.\n## W<!-- removed -->hat changed\nDetail.\n## How verified\nDetail.'), false);

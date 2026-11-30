@@ -34,6 +34,8 @@ python3 local/check_hygiene.py --root .
 
 - Do not add or remove `owner-approved`. Agents may apply `agent-approved` on R2
   PRs only after local checks, CI checks, and `ai-review` pass on the exact head SHA.
+- Do not apply `owner-review-dismissed`. Only the owner dismisses a reviewer
+  finding, and only with a PR comment stating which finding is wrong and why.
 - Do not push directly to `main`, pass `--admin` to merge, or force-push a reviewed branch.
 - Do not weaken fail-closed checks in `gate.cjs`, `merge_gate.py`, `check_hygiene.py`, or tests.
 - Do not commit `docs/plans/`, `docs/audits/`, `docs/changes/`, or `docs/acceptance-policy.md`.

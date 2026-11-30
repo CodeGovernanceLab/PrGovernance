@@ -60,6 +60,14 @@ with write permission). A label added by a coding agent is evidence that the
 agent judged the change, not a substitute for the reviewer receipt. Only the
 owner may add or remove `owner-approved`; agents must never touch it.
 
+`owner-review-dismissed` is a third, separate claim: the owner says the reviewer
+findings are wrong. It clears only a findings verdict, and only on the head the
+label was recorded on.
+
+Missing, partial, expired or malformed evidence keeps blocking, and so does an
+unresolved review thread. A dismissal leaves a `review-dismissal` context on the
+head and names the owner on the gate status. Agents must never apply it.
+
 ## Files
 
 Everything below lives under `pr-governance/` so it can share a repository with

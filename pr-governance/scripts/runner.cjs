@@ -260,7 +260,7 @@ function snapshotVersion(snapshot) {
 async function recordLabel({ github, context, core }) {
   if (context.eventName !== 'pull_request_target' || context.payload?.action !== 'labeled') return null;
   const label = context.payload.label?.name;
-  if (!gate.CLEARING_LABELS.includes(label)) return null;
+  if (!gate.CLEARING_LABELS.includes(label) && label !== gate.DISMISSAL_LABEL) return null;
   const pull = context.payload.pull_request;
   if (!pull || pull.state !== 'open' || !pull.head?.sha || !Number.isSafeInteger(pull.number)) return null;
   const addedAt = pull.updated_at;

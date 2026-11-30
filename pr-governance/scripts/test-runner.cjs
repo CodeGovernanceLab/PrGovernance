@@ -240,6 +240,20 @@ test('a verified dependabot manifest bump merges without a clearing label', asyn
   assert.equal(m.failures.length, 0);
 });
 
+test('an owner dismissal publishes the audit context and a passing gate', async () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  const record = labelEvent(f, { name: 'owner-review-dismissed' });
+  clearRecord(f, record);
+  const m = mock(f);
+  await runMock(m);
+  assert.equal(m.statuses.find(status => status.context === 'risk-gate').state, 'success');
+  assert.equal(m.statuses.find(status => status.context === 'ai-review').state, 'success');
+  const audit = m.statuses.find(status => status.context === 'review-dismissal');
+  assert.equal(audit.state, 'success');
+  assert.match(audit.description, /owner dismissed reviewer findings/);
+  assert.match(m.summary.join('\n'), /review_dismissed/);
+});
+
 test('a reviewed pull request publishes three success statuses and fails nothing', async () => {
   const f = receiptMarker(fixture());
   const m = mock(f);

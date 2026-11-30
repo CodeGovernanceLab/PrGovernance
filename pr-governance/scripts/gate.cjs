@@ -23,6 +23,9 @@ const ROUTING_FIELDS = ['dispatch_mentions'];
 const COMPLETE_COVERAGE = ['complete', 'completed', 'full', 'reported_complete', 'all'];
 const DEPENDABOT = 'dependabot[bot]';
 const CLEARING_LABELS = ['owner-approved', 'agent-approved'];
+// Dismissing a reviewer finding is a different claim from clearing a risk
+// tier, and only the owner may make it.
+const DISMISSAL_LABEL = 'owner-review-dismissed';
 
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 
@@ -406,6 +409,7 @@ const REVIEW_TEXT = {
   review_partial: 'Reviewer coverage is incomplete',
   review_expired: 'Reviewer evidence exceeds the policy age limit',
   review_threads: 'Unresolved reviewer threads remain on this head',
+  review_dismissed: 'Owner dismissed the reviewer findings on this head',
 };
 
 function normalizeMarker(format, payload) {
@@ -544,6 +548,24 @@ function labelEvidence(snapshot, policy) {
   return { applied, records, present: [...present].filter(name => CLEARING_LABELS.includes(name)).sort() };
 }
 
+// A dismissed finding is the owner's claim that the reviewer is wrong. The claim
+// is bound to the head the label was recorded on, so a later commit voids it
+// without any extra expiry rule.
+function dismissalEvidence(snapshot, policy) {
+  const events = (snapshot.timeline || []).filter(event => event.event === 'labeled' || event.event === 'unlabeled');
+  const present = new Set((snapshot.pr.labels || []).map(label => label.name));
+  const latest = events.filter(event => event.label?.name === DISMISSAL_LABEL)
+    .sort((left, right) => right.id - left.id)[0];
+  if (!latest || latest.event !== 'labeled' || !present.has(DISMISSAL_LABEL)) return { applied: null };
+  if (latest.actor?.id !== policy.owner?.user_id) return { applied: null };
+  if (!Number.isSafeInteger(latest.id) || latest.id < 1 || !Number.isSafeInteger(latest.actor?.id)) return { applied: null };
+  const expected = `${DISMISSAL_LABEL} for PR ${snapshot.pr.number} at event ${latest.id} on this head`;
+  const bound = (snapshot.statuses || []).some(status => status.context === 'clearing-label'
+    && status.state === 'success' && status.description === expected);
+  if (!bound) return { applied: null };
+  return { applied: { event_id: latest.id, actor_id: latest.actor.id, actor_login: latest.actor.login ?? null } };
+}
+
 function templateVerdict(snapshot, policy, dependabot) {
   if (dependabot?.detected && policy.dependabot_template_exemption === true) {
     return { ok: true, exempt: true, state: 'success', description: 'Automated dependency update: template not required' };
@@ -576,10 +598,17 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const expected = binding(snapshot, policySha);
   const template = templateVerdict(snapshot, policy, dependabot);
   const labels = labelEvidence(snapshot, policy);
+  const dismissal = dismissalEvidence(snapshot, policy);
   const threads = unresolvedReviewerThreads(snapshot, policy);
   // Reviewer evidence is required at every tier: a prose-only change can still
   // introduce a misleading claim, so R0 only lowers the label requirement.
   let review = reviewerEvidence(snapshot, policy, now);
+  // Only a findings verdict can be dismissed: unknown, partial, expired and
+  // malformed evidence are problems with the evidence, not claims about the
+  // change, and re-running the reviewer is the fix for those.
+  if (review.state === 'failure' && review.reason === 'review_findings' && dismissal.applied) {
+    review = { ...review, state: 'success', reason: 'review_dismissed' };
+  }
   // Thread state comes from GitHub, the marker from the provider. The stricter
   // reading wins, and a resolved-or-missing thread never proves a clean review.
   if (threads.length && review.state !== 'failure') review = { ...review, state: 'failure', reason: 'review_threads' };
@@ -600,11 +629,15 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   // so an agent-cleared merge is visible instead of passing as a human review.
   const cleared = labels.applied === 'owner' ? 'cleared by owner-approved'
     : labels.applied === 'agent' ? 'cleared by agent-approved, NOT confirmed by the owner' : null;
+  // A dismissal is named on the required status, so a merge that rests on the
+  // owner overruling the reviewer is visible instead of reading as a clean pass.
+  const dismissed = review.reason === 'review_dismissed' ? 'owner dismissed reviewer findings' : null;
+  const approvedBy = [cleared, dismissed].filter(Boolean).join('; ') || 'review verified';
   const gateReasonText = reason === 'clearing_label_required' && risk.volumeEscalated
     ? 'diff volume exceeded; needs owner-approved or agent-approved'
     : (GATE_TEXT[reason] || REVIEW_TEXT[reason] || reason);
   const gateDescription = gateState === 'success'
-    ? `${risk.tier}: ${cleared || 'review verified'}`
+    ? `${risk.tier}: ${approvedBy}`
     : gateState === 'pending' ? `${risk.tier}: waiting for reviewer`
       : `${risk.tier}: ${gateReasonText}`;
   const evidenceSha = digest({
@@ -615,6 +648,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
       coverage: review.coverage, unresolved: review.unresolved, state: review.state, reason: review.reason },
     threads: (snapshot.threads || []).map(stableThread),
     labels: { applied: labels.applied, records: labels.records },
+    dismissal: dismissal.applied,
     template: { ok: template.ok, exempt: template.exempt },
     dependabot,
     commits: (snapshot.commits || []).map(commit => ({ author: commit.author?.login ?? null,
@@ -629,6 +663,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     review: { ...review, description: REVIEW_TEXT[review.reason] },
     template,
     labels,
+    dismissal,
     dependabot,
     blocking_findings: blocking,
     allowed,
@@ -638,6 +673,8 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
       { context: 'pr-template', state: template.state, description: template.description },
       { context: 'ai-review', state: review.state, description: REVIEW_TEXT[review.reason] },
       { context: 'risk-gate', state: gateState, description: gateDescription },
+      ...(review.reason === 'review_dismissed' ? [{ context: 'review-dismissal', state: 'success',
+        description: `owner dismissed reviewer findings at event ${dismissal.applied.event_id}` }] : []),
     ],
   };
 }
@@ -663,9 +700,9 @@ function completeTemplate(body) {
 }
 
 module.exports = {
-  SCHEMA, MODES, CLEARING_LABELS, MARKER_NAMES, REVIEW_TEXT,
+  SCHEMA, MODES, CLEARING_LABELS, DISMISSAL_LABEL, MARKER_NAMES, REVIEW_TEXT,
   sha256Hex, canonical, digest, isSha,
   validatePolicy, reviewerChain, validateReviewer, pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
-  reviewerEvidence, dependabotEvidence, labelEvidence, templateVerdict, evaluate,
+  reviewerEvidence, dependabotEvidence, labelEvidence, dismissalEvidence, templateVerdict, evaluate,
 };
