@@ -64,6 +64,9 @@ owner may add or remove `owner-approved`; agents must never touch it.
 findings are wrong. It clears only a findings verdict, and only on the head the
 label was recorded on.
 
+Every label claim is bound to a `clearing-label` record that only the gate's own
+workflow may publish; a record from any other publisher is ignored.
+
 Missing, partial, expired or malformed evidence keeps blocking, and so does an
 unresolved review thread. A dismissal leaves a `review-dismissal` context on the
 head and names the owner on the gate status. Agents must never apply it.

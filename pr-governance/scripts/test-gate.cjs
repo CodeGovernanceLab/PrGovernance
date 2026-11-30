@@ -322,6 +322,22 @@ test('a dismissal by anyone but the owner is ignored', () => {
   assert.equal(result.dismissal.applied, null);
 });
 
+test('a forged binding record from another publisher never counts', () => {
+  const forged = (name, finding) => {
+    const f = receiptMarker(fixture(), { unresolved_findings: true });
+    const record = labelEvent(f, { name });
+    clearRecord(f, record);
+    f.snapshot.statuses.at(-1).creator = { id: 4242, login: 'collaborator' };
+    return f;
+  };
+  // Both claims rest on the same record, so the publisher check covers both.
+  const dismissal = evaluate(forged('owner-review-dismissed'));
+  assert.equal(dismissal.review.reason, 'review_findings');
+  assert.equal(dismissal.dismissal.applied, null);
+  const tier = evaluate(forged('owner-approved', true));
+  assert.equal(tier.labels.applied, null);
+});
+
 test('a dismissal without the bound record on this head is ignored', () => {
   const f = receiptMarker(fixture(), { unresolved_findings: true });
   labelEvent(f, { name: 'owner-review-dismissed' });

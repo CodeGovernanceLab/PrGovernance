@@ -23,6 +23,10 @@ const ROUTING_FIELDS = ['dispatch_mentions'];
 const COMPLETE_COVERAGE = ['complete', 'completed', 'full', 'reported_complete', 'all'];
 const DEPENDABOT = 'dependabot[bot]';
 const CLEARING_LABELS = ['owner-approved', 'agent-approved'];
+// The binding record is written by the gate's own workflow. Any collaborator can
+// create a commit status, so the publisher has to be part of the claim: without
+// this check a forged record could carry an old label event onto a new head.
+const PUBLISHER = { id: 41898282, login: 'github-actions[bot]' };
 // Dismissing a reviewer finding is a different claim from clearing a risk
 // tier, and only the owner may make it.
 const DISMISSAL_LABEL = 'owner-review-dismissed';
@@ -523,6 +527,12 @@ function dependabotEvidence(snapshot, policy) {
     template_exempt: result.template_exempt };
 }
 
+function boundRecord(statuses, expected) {
+  return (statuses || []).some(status => status.context === 'clearing-label'
+    && status.state === 'success' && status.description === expected
+    && status.creator?.id === PUBLISHER.id && status.creator?.login === PUBLISHER.login);
+}
+
 function labelEvidence(snapshot, policy) {
   const events = (snapshot.timeline || []).filter(event => event.event === 'labeled' || event.event === 'unlabeled');
   const present = new Set((snapshot.pr.labels || []).map(label => label.name));
@@ -538,9 +548,7 @@ function labelEvidence(snapshot, policy) {
     if (name === 'owner-approved' && latest.actor?.id !== policy.owner?.user_id) continue;
     if (!Number.isSafeInteger(latest.id) || latest.id < 1 || !Number.isSafeInteger(latest.actor?.id)) continue;
     const expected = `${name} for PR ${snapshot.pr.number} at event ${latest.id} on this head`;
-    const bound = (snapshot.statuses || []).some(status => status.context === 'clearing-label'
-      && status.state === 'success' && status.description === expected);
-    if (!bound) continue;
+    if (!boundRecord(snapshot.statuses, expected)) continue;
     records[name] = { event_id: latest.id, actor_id: latest.actor.id, actor_login: latest.actor.login ?? null };
   }
   // A human confirmation outranks an agent's when both are bound to this head.
@@ -560,9 +568,7 @@ function dismissalEvidence(snapshot, policy) {
   if (latest.actor?.id !== policy.owner?.user_id) return { applied: null };
   if (!Number.isSafeInteger(latest.id) || latest.id < 1 || !Number.isSafeInteger(latest.actor?.id)) return { applied: null };
   const expected = `${DISMISSAL_LABEL} for PR ${snapshot.pr.number} at event ${latest.id} on this head`;
-  const bound = (snapshot.statuses || []).some(status => status.context === 'clearing-label'
-    && status.state === 'success' && status.description === expected);
-  if (!bound) return { applied: null };
+  if (!boundRecord(snapshot.statuses, expected)) return { applied: null };
   return { applied: { event_id: latest.id, actor_id: latest.actor.id, actor_login: latest.actor.login ?? null } };
 }
 
@@ -700,7 +706,7 @@ function completeTemplate(body) {
 }
 
 module.exports = {
-  SCHEMA, MODES, CLEARING_LABELS, DISMISSAL_LABEL, MARKER_NAMES, REVIEW_TEXT,
+  SCHEMA, MODES, CLEARING_LABELS, DISMISSAL_LABEL, PUBLISHER, MARKER_NAMES, REVIEW_TEXT,
   sha256Hex, canonical, digest, isSha,
   validatePolicy, reviewerChain, validateReviewer, pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
