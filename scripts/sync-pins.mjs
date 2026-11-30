@@ -112,6 +112,7 @@ for (const repo of repos) {
   }
   if (dryRun) {
     console.log(`${repo}: would update ${pending.map(item => item.path).join(', ')}`);
+    opened += 1;
     continue;
   }
   const branch = `chore/pin-prgovernance-${short}`;
