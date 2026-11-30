@@ -10,7 +10,8 @@ const SCHEMA = 'pr-governance/v3';
 const MODES = ['enforce', 'local', 'report-only'];
 const POLICY_FIELDS = ['version', 'mode', 'reviewer', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
-const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewers', 'review_routing', 'max_r1_diff_lines'];
+const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewers', 'review_routing', 'max_r1_diff_lines',
+  'blocking_severity', 'block_unresolved_threads'];
 const REVIEWER_FIELDS = ['provider', 'app_id', 'user_id', 'login'];
 const OWNER_FIELDS = ['user_id', 'login'];
 const PROVIDERS = ['claude', 'codex', 'cursor', 'deepseek', 'opencode'];
@@ -22,6 +23,11 @@ const MARKER_NAMES = [
 const ROUTING_FIELDS = ['dispatch_mentions'];
 const COMPLETE_COVERAGE = ['complete', 'completed', 'full', 'reported_complete', 'all'];
 const DEPENDABOT = 'dependabot[bot]';
+// Lower index is more severe. `blocking_severity` names the mildest level that
+// still blocks, so P1 blocks P0 and P1 while P2 and P3 stay advisory.
+const SEVERITY_LEVELS = { P0: 0, CRITICAL: 0, P1: 1, HIGH: 1, P2: 2, MEDIUM: 2, P3: 3, LOW: 3 };
+const BLOCKING_LEVELS = ['P0', 'P1', 'P2', 'P3'];
+const DEFAULT_BLOCKING_SEVERITY = 'P1';
 const CLEARING_LABELS = ['owner-approved', 'agent-approved'];
 
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -176,6 +182,12 @@ function validatePolicy(policy) {
   assert(typeof policy.dependabot_template_exemption === 'boolean', 'Invalid dependabot_template_exemption');
   assert(typeof policy.max_evidence_age_hours === 'number' && policy.max_evidence_age_hours >= 1
     && policy.max_evidence_age_hours <= 720, 'Invalid max_evidence_age_hours');
+  if (policy.blocking_severity !== undefined) {
+    assert(BLOCKING_LEVELS.includes(policy.blocking_severity), 'Invalid blocking_severity');
+  }
+  if (policy.block_unresolved_threads !== undefined) {
+    assert(typeof policy.block_unresolved_threads === 'boolean', 'Invalid block_unresolved_threads');
+  }
   if (policy.max_r1_diff_lines !== undefined) {
     assert(Number.isSafeInteger(policy.max_r1_diff_lines) && policy.max_r1_diff_lines >= 50
       && policy.max_r1_diff_lines <= 5000, 'Invalid max_r1_diff_lines');
@@ -406,7 +418,37 @@ const REVIEW_TEXT = {
   review_partial: 'Reviewer coverage is incomplete',
   review_expired: 'Reviewer evidence exceeds the policy age limit',
   review_threads: 'Unresolved reviewer threads remain on this head',
+  review_advisory: 'Reviewer findings are advisory on this head',
 };
+
+// Severity may arrive as a field the reviewer sets, or only as the badge and
+// heading a reviewer writes. The scan is deliberately narrow: a miss keeps the
+// finding blocking, so a phrasing change can never silently downgrade it.
+function severityFromBody(body) {
+  let worst = null;
+  const take = name => {
+    const level = SEVERITY_LEVELS[String(name).toUpperCase()];
+    if (level !== undefined && (worst === null || level < worst)) worst = level;
+  };
+  for (const match of String(body).matchAll(/\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*/gi)) take(match[1]);
+  for (const match of String(body).matchAll(/· \*\*(Critical|High|Medium|Low)\*\*/g)) take(match[1]);
+  for (const match of String(body).matchAll(/badge\/(P[0-3])-/g)) take(match[1]);
+  return worst;
+}
+
+function markerSeverity(review) {
+  // Both sources are read and the worst wins: a marker that names a mild
+  // maximum while listing a severe finding must not become advisory.
+  let worst = Object.hasOwn(SEVERITY_LEVELS, review.max_severity)
+    ? SEVERITY_LEVELS[review.max_severity] : null;
+  if (!Array.isArray(review.findings)) return worst;
+  for (const finding of review.findings) {
+    const level = Object.hasOwn(SEVERITY_LEVELS, finding?.severity ?? '')
+      ? SEVERITY_LEVELS[finding.severity] : undefined;
+    if (level !== undefined && (worst === null || level < worst)) worst = level;
+  }
+  return worst;
+}
 
 function normalizeMarker(format, payload) {
   const receipt = format === 'ai-review-receipt:v1' || format === 'codex-review-receipt:v1';
@@ -425,6 +467,7 @@ function normalizeMarker(format, payload) {
       ? review.status
       : 'completed';
     return { commit_sha: review.commit_sha, status, unresolved: flagged,
+      severity: markerSeverity(review),
       coverage: COMPLETE_COVERAGE.includes(coverage) ? 'complete' : 'partial', coverage_raw: coverage || null };
   }
   const unresolved = review.has_unresolved_findings;
@@ -432,6 +475,7 @@ function normalizeMarker(format, payload) {
     commit_sha: review.commit_sha,
     status: typeof review.status === 'string' ? review.status : '',
     unresolved: typeof unresolved === 'boolean' ? unresolved : null,
+    severity: markerSeverity(review),
     coverage: 'complete',
     coverage_raw: null,
   };
@@ -445,7 +489,7 @@ function reviewerEvidence(snapshot, policy, now) {
   const chain = reviewerChain(policy);
   const primary = chain[0];
   const empty = { provider: primary.provider, state: 'pending', reason: 'review_pending', comment_id: null,
-    format: null, commit_sha: null, coverage: null, unresolved: null };
+    format: null, commit_sha: null, coverage: null, unresolved: null, severity: null };
   const candidates = (snapshot.comments || [])
     .filter(comment => matchesAnyReviewer(comment.user, chain) && typeof comment.body === 'string'
       && carriesMarker(comment.body))
@@ -474,15 +518,32 @@ function reviewerEvidence(snapshot, policy, now) {
   if (!evidence) return { ...bound, state: 'failure', reason: 'review_malformed' };
   const matched = chain.find(reviewer => matchesReviewer(comment.user, reviewer));
   Object.assign(bound, { provider: matched?.provider ?? primary.provider, format: found[0].name,
-    commit_sha: evidence.commit_sha, coverage: evidence.coverage, unresolved: evidence.unresolved });
+    commit_sha: evidence.commit_sha, coverage: evidence.coverage, unresolved: evidence.unresolved,
+    severity: evidence.severity });
   if (evidence.status !== 'completed') return { ...bound, state: 'pending', reason: 'review_running' };
   if (evidence.commit_sha !== snapshot.pr.head.sha) return { ...bound, state: 'failure', reason: 'review_stale' };
-  if (evidence.unresolved === true) return { ...bound, state: 'failure', reason: 'review_findings' };
   if (evidence.unresolved === null) return { ...bound, state: 'failure', reason: 'review_findings_unknown' };
+  // Coverage and freshness decide whether the verdict is usable at all, so they
+  // precede the severity question: a partial or expired review never becomes
+  // advisory just because the finding it could not finish was mild.
   if (evidence.coverage !== 'complete') return { ...bound, state: 'failure', reason: 'review_partial' };
   const limit = policy.max_evidence_age_hours * 3600;
   if (!Number.isFinite(stamp)) return { ...bound, state: 'failure', reason: 'review_malformed' };
   if (now - Math.floor(stamp / 1000) > limit) return { ...bound, state: 'failure', reason: 'review_expired' };
+  if (evidence.unresolved === true) {
+    // Both the marker and the prose can carry a level, and a marker that names a
+    // mild maximum while the body reports a severe finding must stay blocking.
+    const severity = [evidence.severity, severityFromBody(comment.body)]
+      .filter(Number.isInteger)
+      .reduce((worst, level) => (worst === null || level < worst ? level : worst), null);
+    const threshold = SEVERITY_LEVELS[policy.blocking_severity] ?? SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY];
+    // Only findings above the policy threshold are advisory; an unreadable
+    // severity stays blocking.
+    if (severity !== null && severity > threshold) {
+      return { ...bound, state: 'success', reason: 'review_advisory', severity };
+    }
+    return { ...bound, state: 'failure', reason: 'review_findings', severity };
+  }
   return { ...bound, state: 'success', reason: 'review_complete' };
 }
 
@@ -582,8 +643,13 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   let review = reviewerEvidence(snapshot, policy, now);
   // Thread state comes from GitHub, the marker from the provider. The stricter
   // reading wins, and a resolved-or-missing thread never proves a clean review.
-  if (threads.length && review.state !== 'failure') review = { ...review, state: 'failure', reason: 'review_threads' };
-  const blocking = threads.map(id => `thread:${id}`);
+  // A thread is a place to reply, not a verdict: by default a repository still
+  // blocks on it, but a repository that records findings in the receipt can stop
+  // one stale thread from parking every later change.
+  if (threads.length && policy.block_unresolved_threads !== false && review.state !== 'failure') {
+    review = { ...review, state: 'failure', reason: 'review_threads' };
+  }
+  const blocking = policy.block_unresolved_threads === false ? [] : threads.map(id => `thread:${id}`);
   if (review.reason === 'review_findings') blocking.push('marker:unresolved_findings');
   const tierOK = risk.tier !== 'R2' || labels.applied !== null;
   const allowed = review.state === 'success' && tierOK && template.ok;
@@ -603,8 +669,12 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const gateReasonText = reason === 'clearing_label_required' && risk.volumeEscalated
     ? 'diff volume exceeded; needs owner-approved or agent-approved'
     : (GATE_TEXT[reason] || REVIEW_TEXT[reason] || reason);
+  const advisory = review.reason === 'review_advisory'
+    ? `advisory findings (${Object.keys(SEVERITY_LEVELS).find(key => SEVERITY_LEVELS[key] === review.severity)})`
+    : null;
+  const verified = [cleared, advisory].filter(Boolean).join('; ') || 'review verified';
   const gateDescription = gateState === 'success'
-    ? `${risk.tier}: ${cleared || 'review verified'}`
+    ? `${risk.tier}: ${verified}`
     : gateState === 'pending' ? `${risk.tier}: waiting for reviewer`
       : `${risk.tier}: ${gateReasonText}`;
   const evidenceSha = digest({
@@ -612,7 +682,8 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     tier: risk.tier,
     mode: policy.mode,
     review: { format: review.format, comment_id: review.comment_id, commit_sha: review.commit_sha,
-      coverage: review.coverage, unresolved: review.unresolved, state: review.state, reason: review.reason },
+      coverage: review.coverage, unresolved: review.unresolved, severity: review.severity,
+      state: review.state, reason: review.reason },
     threads: (snapshot.threads || []).map(stableThread),
     labels: { applied: labels.applied, records: labels.records },
     template: { ok: template.ok, exempt: template.exempt },

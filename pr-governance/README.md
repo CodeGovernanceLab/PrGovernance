@@ -55,6 +55,20 @@ be upgraded through a label the gated version refuses to grant. Everything else
 a dependency bot touches keeps its normal tier, and both exemptions still need
 the reviewer receipt.
 
+## Findings
+
+A reviewer finding blocks only when it is at least as severe as
+`blocking_severity` (default `P1`). Milder findings are published as advisory:
+the gate passes and the status says `advisory findings (P2)`.
+
+Severity comes from `max_severity` or `findings[].severity` in the marker, or
+from the badges and headings a reviewer writes. A finding whose severity cannot
+be read still blocks.
+
+`block_unresolved_threads` (default `true`) decides whether an unresolved review
+thread blocks. A repository that records findings in the receipt can set it to
+`false` so one stale thread cannot park every later change.
+
 Clearing labels: `owner-approved` (owner only) and `agent-approved` (any actor
 with write permission). A label added by a coding agent is evidence that the
 agent judged the change, not a substitute for the reviewer receipt. Only the

@@ -171,6 +171,20 @@
       "type": "integer",
       "minimum": 50,
       "maximum": 5000
+    },
+    "blocking_severity": {
+      "type": "string",
+      "enum": [
+        "P0",
+        "P1",
+        "P2",
+        "P3"
+      ],
+      "description": "The mildest finding severity that still blocks a merge; milder findings are advisory."
+    },
+    "block_unresolved_threads": {
+      "type": "boolean",
+      "description": "Whether an unresolved reviewer thread blocks. A repository that records findings in the receipt can set this to false."
     }
   }
 }
