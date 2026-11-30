@@ -49,7 +49,8 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
   const declared = Object.keys(schema.properties).sort();
   const validated = ['version', 'mode', 'reviewer', 'r0_paths', 'r2_paths',
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
-  assert.deepEqual(declared, [...validated, 'owner', 'reviewers', 'review_routing', 'max_r1_diff_lines'].sort());
+  assert.deepEqual(declared, [...validated, 'owner', 'reviewers', 'review_routing', 'max_r1_diff_lines',
+    'blocking_severity', 'block_unresolved_threads'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
   assert.deepEqual(schema.properties.reviewer.required.sort(), ['app_id', 'login', 'provider', 'user_id']);
@@ -321,6 +322,14 @@ test('the worst of the two severity sources decides', () => {
   const f = receiptMarker(fixture(), { unresolved_findings: true });
   f.snapshot.comments.at(-1).body = f.snapshot.comments.at(-1).body.replace('"unresolved_findings":true',
     '"unresolved_findings":true,"max_severity":"P3","findings":[{"severity":"P1"}]');
+  assert.equal(evaluate(f).review.reason, 'review_findings');
+});
+
+test('a marker that understates a severe body finding still blocks', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body = f.snapshot.comments.at(-1).body
+    .replace('"unresolved_findings":true', '"unresolved_findings":true,"max_severity":"P2"')
+    + '\n## Security findings\n- 🟡 [x](https://example.invalid) · **High** · Resolved\n';
   assert.equal(evaluate(f).review.reason, 'review_findings');
 });
 

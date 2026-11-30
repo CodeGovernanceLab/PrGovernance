@@ -531,7 +531,11 @@ function reviewerEvidence(snapshot, policy, now) {
   if (!Number.isFinite(stamp)) return { ...bound, state: 'failure', reason: 'review_malformed' };
   if (now - Math.floor(stamp / 1000) > limit) return { ...bound, state: 'failure', reason: 'review_expired' };
   if (evidence.unresolved === true) {
-    const severity = Number.isInteger(evidence.severity) ? evidence.severity : severityFromBody(comment.body);
+    // Both the marker and the prose can carry a level, and a marker that names a
+    // mild maximum while the body reports a severe finding must stay blocking.
+    const severity = [evidence.severity, severityFromBody(comment.body)]
+      .filter(Number.isInteger)
+      .reduce((worst, level) => (worst === null || level < worst ? level : worst), null);
     const threshold = SEVERITY_LEVELS[policy.blocking_severity] ?? SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY];
     // Only findings above the policy threshold are advisory; an unreadable
     // severity stays blocking.
