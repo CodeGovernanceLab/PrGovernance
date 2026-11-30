@@ -283,7 +283,7 @@ async function recordLabel({ github, context, core, policy }) {
       core?.info?.(`No reviewer receipt on #${pull.number}; the dismissal records nothing`);
       return null;
     }
-    suffix = `, receipt ${receipt.comment.id}`;
+    suffix = `, receipt ${receipt.comment.id}@${receipt.stamp}`;
   }
   const description = `${label} for PR ${pull.number} at event ${event.id} on this head${suffix}`;
   const target = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;

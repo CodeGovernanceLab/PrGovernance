@@ -27,7 +27,7 @@ const CLEARING_LABELS = ['owner-approved', 'agent-approved'];
 // create a commit status, so the publisher has to be part of the claim: without
 // this check a forged record could carry an old label event onto a new head.
 const PUBLISHER = { id: 41898282, login: 'github-actions[bot]' };
-const STATUS_RECEIPT = /, receipt (\d+)$/;
+const STATUS_RECEIPT = /, receipt (\d+)@(-?\d+)$/;
 // Dismissing a reviewer finding is a different claim from clearing a risk
 // tier, and only the owner may make it.
 const DISMISSAL_LABEL = 'owner-review-dismissed';
@@ -575,7 +575,10 @@ function dismissalApplies(review, dismissal) {
   // Complete coverage is part of the verdict being dismissed: dismissing a
   // partial review would clear a claim the reviewer never finished making.
   if (review.coverage !== 'complete') return false;
-  return dismissal.applied.receipt_id === review.comment_id;
+  // The id says which comment; the timestamp says which version of it. A reviewer
+  // editing the same comment to add findings is a new claim.
+  return dismissal.applied.receipt_id === review.comment_id
+    && dismissal.applied.receipt_at === review.receipt_at;
 }
 
 // A dismissed finding is the owner's claim that the reviewer is wrong. The claim
@@ -598,7 +601,9 @@ function dismissalEvidence(snapshot, policy) {
     && status.creator?.id === PUBLISHER.id && status.creator?.login === PUBLISHER.login);
   if (!record) return { applied: null };
   const receiptId = Number(STATUS_RECEIPT.exec(record.description)[1]);
-  return { applied: { event_id: latest.id, receipt_id: receiptId, actor_id: latest.actor.id,
+  const receiptAt = Number(STATUS_RECEIPT.exec(record.description)[2]);
+  return { applied: { event_id: latest.id, receipt_id: receiptId, receipt_at: receiptAt,
+    actor_id: latest.actor.id,
     actor_login: latest.actor.login ?? null, created_at: Number.isFinite(created) ? created : null } };
 }
 
@@ -625,6 +630,9 @@ function dismissalStatus(review, dismissal, snapshot) {
     return [{ context: 'review-dismissal', state: 'success',
       description: `owner${who} dismissed findings on receipt ${dismissal.applied.receipt_id}` }];
   }
+  // Only retract when a finding the dismissal used to cover is back. A later
+  // clean review simply makes the dismissal moot, and stays green.
+  if (review.reason !== 'review_findings') return [];
   const published = (snapshot.statuses || []).some(status => status.context === 'review-dismissal'
     && status.state === 'success' && status.creator?.id === PUBLISHER.id);
   if (!published) return [];

@@ -137,7 +137,8 @@ function labelEvent(clone, options = {}) {
 
 // The immutable `clearing-label` record written by the record_label step.
 function clearRecord(clone, record, options = {}) {
-  const suffix = options.receipt === undefined || options.receipt === null ? '' : `, receipt ${options.receipt}`;
+  const suffix = options.receipt === undefined || options.receipt === null
+    ? '' : `, receipt ${options.receipt}@${options.receiptAt}`;
   clone.snapshot.statuses.push({
     context: 'clearing-label',
     state: 'success',

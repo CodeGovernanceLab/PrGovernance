@@ -243,7 +243,7 @@ test('a verified dependabot manifest bump merges without a clearing label', asyn
 test('an owner dismissal publishes the audit context and a passing gate', async () => {
   const f = receiptMarker(fixture(), { unresolved_findings: true });
   const record = labelEvent(f, { name: 'owner-review-dismissed', at: -30 });
-  clearRecord(f, record, { receipt: 900 });
+  clearRecord(f, record, { receipt: 900, receiptAt: (NOW - 60) * 1000 });
   const m = mock(f);
   await runMock(m);
   assert.equal(m.statuses.find(status => status.context === 'risk-gate').state, 'success');

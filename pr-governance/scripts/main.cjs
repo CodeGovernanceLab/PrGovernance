@@ -98,6 +98,10 @@ async function runGate({ github, context, core }) {
   // actually runs: a label record is bound to its own delivery, while an
   // evaluation may be superseded by any later event.
   const recording = process.env.GOVERNANCE_RECORD_LABEL === 'true';
+  // A tier label records from the delivery alone; only the dismissal needs the
+  // reviewer chain, so a policy read failure must not cost the other two labels.
+  const needsPolicy = recording && context.payload?.label?.name === gate.DISMISSAL_LABEL;
+  if (recording && !needsPolicy) return recordLabel({ github, context, core });
   const fallback = context.payload?.repository?.default_branch
     || context.payload?.pull_request?.base?.ref || '';
   let branch = fallback;
@@ -111,7 +115,7 @@ async function runGate({ github, context, core }) {
     core?.warning?.(`Governance policy unavailable: ${error?.code || error?.name || 'Error'}`);
   }
   if (!loaded) {
-    if (recording) {
+    if (needsPolicy) {
       // Without the trusted policy there is no reviewer chain to bind a record to,
       // so a dismissal would name the wrong receipt.
       core?.warning?.('Governance policy unavailable; the label was not recorded');
@@ -120,7 +124,7 @@ async function runGate({ github, context, core }) {
     return run({ github, context, core, policy: null, policySha: null, policyCommit: null,
       defaultBranch: branch || fallback });
   }
-  if (recording) return recordLabel({ github, context, core, policy: loaded.policy });
+  if (needsPolicy) return recordLabel({ github, context, core, policy: loaded.policy });
   return run({ github, context, core, ...loaded, defaultBranch: branch });
 }
 

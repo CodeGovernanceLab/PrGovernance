@@ -165,7 +165,8 @@ test('a dismissal record names the receipt it clears and needs one', async () =>
   const withReceipt = build([receipt]);
   await withEnvironment({ GOVERNANCE_RECORD_LABEL: 'true' }, () => main.runGate({
     github: withReceipt.github, core: { info() {}, warning() {} }, context }));
-  assert.match(withReceipt.written[0].description, /, receipt 77$/);
+  assert.match(withReceipt.written[0].description,
+    new RegExp(`, receipt 77@${Date.parse('2026-01-01T00:00:00Z')}$`));
 
   // Nothing to dismiss means nothing is recorded, so no stale claim can exist.
   const without = build([]);
