@@ -115,7 +115,7 @@ test('recording a label is a separate dispatch path', async () => {
       repos: {
         ...githubFor({ ...POLICY, owner: { user_id: 7, login: 'synthetic-owner' } }).rest.repos,
         // Only the trusted policy may be read; a pull request must never be evaluated here.
-        pulls: undefined,
+        get: async () => { throw new Error('recording must not read the repository'); },
         listCommitStatusesForRef: async () => { throw new Error('recording must not evaluate'); },
         createCommitStatus: async params => { written.push(params); return { data: params }; },
       },

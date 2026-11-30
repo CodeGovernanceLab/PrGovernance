@@ -572,9 +572,10 @@ function labelEvidence(snapshot, policy) {
 // different claim, so the dismissal stops applying.
 function dismissalApplies(review, dismissal) {
   if (!dismissal.applied) return false;
+  if (!Number.isFinite(dismissal.applied.created_at)) return false;
   // Complete coverage is part of the verdict being dismissed: dismissing a
   // partial review would clear a claim the reviewer never finished making.
-  if (review.coverage !== 'complete') return false;
+  if (!COMPLETE_COVERAGE.includes(review.coverage)) return false;
   // The id says which comment; the timestamp says which version of it. A reviewer
   // editing the same comment to add findings is a new claim.
   return dismissal.applied.receipt_id === review.comment_id
@@ -630,9 +631,9 @@ function dismissalStatus(review, dismissal, snapshot) {
     return [{ context: 'review-dismissal', state: 'success',
       description: `owner${who} dismissed findings on receipt ${dismissal.applied.receipt_id}` }];
   }
-  // Only retract when a finding the dismissal used to cover is back. A later
-  // clean review simply makes the dismissal moot, and stays green.
-  if (review.reason !== 'review_findings') return [];
+  // Retract while the gate blocks; a later clean review makes the dismissal moot
+  // and leaves the green history alone.
+  if (review.state !== 'failure') return [];
   const published = (snapshot.statuses || []).some(status => status.context === 'review-dismissal'
     && status.state === 'success' && status.creator?.id === PUBLISHER.id);
   if (!published) return [];

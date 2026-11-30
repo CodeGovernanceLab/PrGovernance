@@ -283,6 +283,10 @@ async function recordLabel({ github, context, core, policy }) {
       core?.info?.(`No reviewer receipt on #${pull.number}; the dismissal records nothing`);
       return null;
     }
+    if (!Number.isFinite(receipt.stamp)) {
+      core?.info?.(`Reviewer receipt on #${pull.number} has no readable timestamp; the dismissal records nothing`);
+      return null;
+    }
     suffix = `, receipt ${receipt.comment.id}@${receipt.stamp}`;
   }
   const description = `${label} for PR ${pull.number} at event ${event.id} on this head${suffix}`;

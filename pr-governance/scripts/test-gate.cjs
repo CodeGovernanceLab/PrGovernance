@@ -322,6 +322,31 @@ test('a dismissal by anyone but the owner is ignored', () => {
   assert.equal(result.dismissal.applied, null);
 });
 
+test('a synonym for complete coverage still allows a dismissal', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true, coverage: 'full' });
+  const record = labelEvent(f, { name: 'owner-review-dismissed', at: -30 });
+  clearRecord(f, record, { receipt: 900, receiptAt: (NOW - 60) * 1000 });
+  assert.equal(evaluate(f).review.reason, 'review_dismissed');
+});
+
+test('malformed, unknown and expired evidence never become dismissible', () => {
+  const malformed = receiptMarker(fixture(), { unresolved_findings: true, coverage: 'complete' });
+  const record = labelEvent(malformed, { name: 'owner-review-dismissed', at: -30 });
+  clearRecord(malformed, record, { receipt: 900, receiptAt: (NOW - 60) * 1000 });
+  malformed.snapshot.comments.at(-1).body = '<!-- codex-review-receipt:v1 {not json -->';
+  assert.equal(evaluate(malformed).review.reason, 'review_malformed');
+
+  const unknown = receiptMarker(fixture(), { unresolved_findings: null });
+  const second = labelEvent(unknown, { name: 'owner-review-dismissed', at: -30 });
+  clearRecord(unknown, second, { receipt: 900, receiptAt: (NOW - 60) * 1000 });
+  assert.equal(evaluate(unknown).review.reason, 'review_findings_unknown');
+
+  const expired = receiptMarker(fixture(), { unresolved_findings: false }, { updated: -200 * 3600 });
+  const third = labelEvent(expired, { name: 'owner-review-dismissed', at: -30 });
+  clearRecord(expired, third, { receipt: 900, receiptAt: (NOW - 200 * 3600) * 1000 });
+  assert.equal(evaluate(expired).review.reason, 'review_expired');
+});
+
 test('a partial review carrying findings cannot be dismissed', () => {
   const f = receiptMarker(fixture(), { unresolved_findings: true, coverage: 'partial' });
   const record = labelEvent(f, { name: 'owner-review-dismissed', at: -30 });

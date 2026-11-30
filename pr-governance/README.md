@@ -65,8 +65,10 @@ findings are wrong. It clears only a findings verdict, and only the receipt the
 record names. A later review is a different claim and needs its own dismissal.
 
 Every label claim is bound to a `clearing-label` record published by the gate's
-workflow identity; a record from another publisher is ignored, which raises the
-bar for a forged binding rather than removing the risk.
+workflow identity (`github-actions[bot]`, the default `GITHUB_TOKEN`). A record
+from another publisher is ignored, which raises the bar for a forged binding
+rather than removing it; a repository that records labels with a PAT or an App
+token would have to change that identity first.
 
 Missing, partial, expired or malformed evidence keeps blocking, and so does an
 unresolved review thread. A dismissal leaves a `review-dismissal` context on the
