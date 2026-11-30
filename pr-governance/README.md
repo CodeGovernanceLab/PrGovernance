@@ -62,7 +62,7 @@ owner may add or remove `owner-approved`; agents must never touch it.
 
 `owner-review-dismissed` is a third, separate claim: the owner says the reviewer
 findings are wrong. It clears only a findings verdict, and only on the head the
-label was recorded on.
+label was recorded on. A review posted after the dismissal supersedes it.
 
 Every label claim is bound to a `clearing-label` record that only the gate's own
 workflow may publish; a record from any other publisher is ignored.

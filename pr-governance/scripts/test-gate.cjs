@@ -299,7 +299,7 @@ test('template detection accepts English and Chinese headings', () => {
 
 test('an owner dismissal clears a findings verdict and names it on the gate', () => {
   const f = receiptMarker(fixture(), { unresolved_findings: true });
-  const record = labelEvent(f, { name: 'owner-review-dismissed' });
+  const record = labelEvent(f, { name: 'owner-review-dismissed', at: -30 });
   clearRecord(f, record);
   const result = evaluate(f);
   assert.equal(result.review.reason, 'review_dismissed');
@@ -322,10 +322,22 @@ test('a dismissal by anyone but the owner is ignored', () => {
   assert.equal(result.dismissal.applied, null);
 });
 
+test('a review newer than the dismissal voids it', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  const record = labelEvent(f, { name: 'owner-review-dismissed', at: -30 });
+  clearRecord(f, record);
+  assert.equal(evaluate(f).review.reason, 'review_dismissed');
+  // The owner dismissed one receipt; a later one on the same head is a new claim.
+  receiptMarker(f, { unresolved_findings: true }, { id: 901, updated: 0 });
+  const after = evaluate(f);
+  assert.equal(after.review.reason, 'review_findings');
+  assert.equal(after.allowed, false);
+});
+
 test('a forged binding record from another publisher never counts', () => {
   const forged = (name, finding) => {
     const f = receiptMarker(fixture(), { unresolved_findings: true });
-    const record = labelEvent(f, { name });
+    const record = labelEvent(f, { name, at: -30 });
     clearRecord(f, record);
     f.snapshot.statuses.at(-1).creator = { id: 4242, login: 'collaborator' };
     return f;
@@ -340,24 +352,24 @@ test('a forged binding record from another publisher never counts', () => {
 
 test('a dismissal without the bound record on this head is ignored', () => {
   const f = receiptMarker(fixture(), { unresolved_findings: true });
-  labelEvent(f, { name: 'owner-review-dismissed' });
+  labelEvent(f, { name: 'owner-review-dismissed', at: -30 });
   assert.equal(evaluate(f).review.reason, 'review_findings');
 });
 
 test('a dismissal never covers partial evidence, unresolved threads or a risk tier', () => {
   const partial = receiptMarker(fixture(), { unresolved_findings: false, coverage: 'partial' });
-  const first = labelEvent(partial, { name: 'owner-review-dismissed' });
+  const first = labelEvent(partial, { name: 'owner-review-dismissed', at: -30 });
   clearRecord(partial, first);
   assert.equal(evaluate(partial).review.reason, 'review_partial');
 
   const threaded = receiptMarker(fixture(), { unresolved_findings: true });
   thread(threaded);
-  const second = labelEvent(threaded, { name: 'owner-review-dismissed' });
+  const second = labelEvent(threaded, { name: 'owner-review-dismissed', at: -30 });
   clearRecord(threaded, second);
   assert.equal(evaluate(threaded).review.reason, 'review_threads');
 
   const risky = receiptMarker(fixture({ path: 'config/settings.json' }), { unresolved_findings: true });
-  const third = labelEvent(risky, { name: 'owner-review-dismissed' });
+  const third = labelEvent(risky, { name: 'owner-review-dismissed', at: -30 });
   clearRecord(risky, third);
   const result = evaluate(risky);
   assert.equal(result.review.reason, 'review_dismissed');

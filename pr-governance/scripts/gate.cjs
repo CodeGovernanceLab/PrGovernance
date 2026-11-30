@@ -453,7 +453,7 @@ function reviewerEvidence(snapshot, policy, now) {
   const chain = reviewerChain(policy);
   const primary = chain[0];
   const empty = { provider: primary.provider, state: 'pending', reason: 'review_pending', comment_id: null,
-    format: null, commit_sha: null, coverage: null, unresolved: null };
+    receipt_at: null, format: null, commit_sha: null, coverage: null, unresolved: null };
   const candidates = (snapshot.comments || [])
     .filter(comment => matchesAnyReviewer(comment.user, chain) && typeof comment.body === 'string'
       && carriesMarker(comment.body))
@@ -466,7 +466,9 @@ function reviewerEvidence(snapshot, policy, now) {
   // The newest marker-bearing comment wins before its contents are judged: a
   // newer malformed or blocking marker must not fall back to an older clean one.
   const { comment, stamp } = candidates[0];
-  const bound = { ...empty, comment_id: comment.id };
+  // The receipt timestamp travels with the evidence so a dismissal can be bound
+  // to the review it was granted against.
+  const bound = { ...empty, comment_id: comment.id, receipt_at: Number.isFinite(stamp) ? stamp : null };
   const found = [];
   for (const name of MARKER_NAMES) {
     for (const payload of markerPayloads(comment.body, name)) found.push({ name, payload });
@@ -556,6 +558,14 @@ function labelEvidence(snapshot, policy) {
   return { applied, records, present: [...present].filter(name => CLEARING_LABELS.includes(name)).sort() };
 }
 
+// A dismissal is a claim about the review the owner read. A receipt newer than
+// the dismissal is a different claim, so the dismissal stops applying.
+function dismissalApplies(review, dismissal) {
+  if (!dismissal.applied) return false;
+  if (!Number.isFinite(review.receipt_at) || !Number.isFinite(dismissal.applied.created_at)) return false;
+  return dismissal.applied.created_at >= review.receipt_at;
+}
+
 // A dismissed finding is the owner's claim that the reviewer is wrong. The claim
 // is bound to the head the label was recorded on, so a later commit voids it
 // without any extra expiry rule.
@@ -565,11 +575,13 @@ function dismissalEvidence(snapshot, policy) {
   const latest = events.filter(event => event.label?.name === DISMISSAL_LABEL)
     .sort((left, right) => right.id - left.id)[0];
   if (!latest || latest.event !== 'labeled' || !present.has(DISMISSAL_LABEL)) return { applied: null };
+  const created = Date.parse(latest.created_at);
   if (latest.actor?.id !== policy.owner?.user_id) return { applied: null };
   if (!Number.isSafeInteger(latest.id) || latest.id < 1 || !Number.isSafeInteger(latest.actor?.id)) return { applied: null };
   const expected = `${DISMISSAL_LABEL} for PR ${snapshot.pr.number} at event ${latest.id} on this head`;
   if (!boundRecord(snapshot.statuses, expected)) return { applied: null };
-  return { applied: { event_id: latest.id, actor_id: latest.actor.id, actor_login: latest.actor.login ?? null } };
+  return { applied: { event_id: latest.id, actor_id: latest.actor.id,
+    actor_login: latest.actor.login ?? null, created_at: Number.isFinite(created) ? created : null } };
 }
 
 function templateVerdict(snapshot, policy, dependabot) {
@@ -612,7 +624,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   // Only a findings verdict can be dismissed: unknown, partial, expired and
   // malformed evidence are problems with the evidence, not claims about the
   // change, and re-running the reviewer is the fix for those.
-  if (review.state === 'failure' && review.reason === 'review_findings' && dismissal.applied) {
+  if (review.state === 'failure' && review.reason === 'review_findings' && dismissalApplies(review, dismissal)) {
     review = { ...review, state: 'success', reason: 'review_dismissed' };
   }
   // Thread state comes from GitHub, the marker from the provider. The stricter
