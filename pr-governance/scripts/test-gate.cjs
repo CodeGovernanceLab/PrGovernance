@@ -49,7 +49,8 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
   const declared = Object.keys(schema.properties).sort();
   const validated = ['version', 'mode', 'reviewer', 'r0_paths', 'r2_paths',
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
-  assert.deepEqual(declared, [...validated, 'owner', 'reviewers', 'review_routing', 'max_r1_diff_lines'].sort());
+  assert.deepEqual(declared, [...validated, 'owner', 'reviewers', 'review_routing', 'max_r1_diff_lines',
+    'blocking_severity', 'block_unresolved_threads'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
   assert.deepEqual(schema.properties.reviewer.required.sort(), ['app_id', 'login', 'provider', 'user_id']);
@@ -295,6 +296,93 @@ test('template detection accepts English and Chinese headings', () => {
   assert.equal(gate.completeTemplate('## AI\nCodex.\n## What changed\nValid detail.\n## How verified\n\n  '), false);
   assert.equal(gate.completeTemplate('## Main changes and tests\nEverything is complete.'), false);
   assert.equal(gate.completeTemplate(''), false);
+});
+
+test('a mild finding is advisory and does not block the gate', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body += '\n#### Findings\n- **[MEDIUM]** src/view.js: confirm the range\n';
+  const result = evaluate(f);
+  assert.equal(result.review.reason, 'review_advisory');
+  assert.equal(result.allowed, true);
+  assert.equal(result.statuses.find(status => status.context === 'risk-gate').description,
+    'R1: advisory findings (P2)');
+});
+
+test('a partial or expired review never becomes advisory', () => {
+  const partial = receiptMarker(fixture(), { unresolved_findings: true, coverage: 'partial' });
+  partial.snapshot.comments.at(-1).body += '\n- **[LOW]** src/view.js: note\n';
+  assert.equal(evaluate(partial).review.reason, 'review_partial');
+
+  const expired = receiptMarker(fixture(), { unresolved_findings: true }, { updated: -200 * 3600 });
+  expired.snapshot.comments.at(-1).body += '\n- **[LOW]** src/view.js: note\n';
+  assert.equal(evaluate(expired).review.reason, 'review_expired');
+});
+
+test('the worst of the two severity sources decides', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body = f.snapshot.comments.at(-1).body.replace('"unresolved_findings":true',
+    '"unresolved_findings":true,"max_severity":"P3","findings":[{"severity":"P1"}]');
+  assert.equal(evaluate(f).review.reason, 'review_findings');
+});
+
+test('a marker that understates a severe body finding still blocks', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body = f.snapshot.comments.at(-1).body
+    .replace('"unresolved_findings":true', '"unresolved_findings":true,"max_severity":"P2"')
+    + '\n## Security findings\n- 🟡 [x](https://example.invalid) · **High** · Resolved\n';
+  assert.equal(evaluate(f).review.reason, 'review_findings');
+});
+
+test('a severe finding still blocks', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body += '\n- **[HIGH]** src/view.js: drops the lock\n';
+  assert.equal(evaluate(f).review.reason, 'review_findings');
+});
+
+test('structured severity wins over the prose and an absent severity blocks', () => {
+  const structured = receiptMarker(fixture(), { unresolved_findings: true });
+  structured.snapshot.comments.at(-1).body = structured.snapshot.comments.at(-1).body
+    .replace('"unresolved_findings":true', '"unresolved_findings":true,"findings":[{"severity":"P3"}]');
+  assert.equal(evaluate(structured).review.reason, 'review_advisory');
+
+  const unknown = receiptMarker(fixture(), { unresolved_findings: true });
+  unknown.snapshot.comments.at(-1).body = unknown.snapshot.comments.at(-1).body.replace('Review finished.', '');
+  assert.equal(evaluate(unknown).review.reason, 'review_findings');
+});
+
+test('the policy threshold moves what blocks', () => {
+  const make = () => {
+    const f = receiptMarker(fixture(), { unresolved_findings: true });
+    f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** src/view.js: confirm the range\n';
+    return f;
+  };
+  const strict = make();
+  strict.policy.blocking_severity = 'P2';
+  assert.equal(evaluate(strict).review.reason, 'review_findings');
+  // The value is the least severe level that still blocks.
+  const loose = make();
+  loose.policy.blocking_severity = 'P0';
+  assert.equal(evaluate(loose).review.reason, 'review_advisory');
+});
+
+test('a repository can stop blocking on review threads', () => {
+  const build = () => {
+    const f = receiptMarker(fixture());
+    thread(f);
+    return f;
+  };
+  const strict = evaluate(build());
+  assert.equal(strict.review.reason, 'review_threads');
+  assert.equal(strict.allowed, false);
+  assert.equal(strict.blocking_findings.length, 1);
+
+  const relaxed = build();
+  relaxed.policy.block_unresolved_threads = false;
+  const result = evaluate(relaxed);
+  assert.equal(result.review.reason, 'review_complete');
+  assert.equal(result.allowed, true);
+  assert.deepEqual(result.blocking_findings, []);
+  assert.equal(result.statuses.find(status => status.context === 'risk-gate').state, 'success');
 });
 
 test('template comments cannot manufacture or hide headings', () => {
