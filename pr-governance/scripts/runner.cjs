@@ -174,8 +174,13 @@ async function readDependabotPolicy(github, repo, ref) {
     const { data } = await github.rest.repos.getContent({ ...repo, path: DEPENDABOT_POLICY_PATH, ref });
     if (data?.type !== 'file' || typeof data.content !== 'string') return null;
     const parsed = JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
-    if (!parsed || !Array.isArray(parsed.action_files)) return null;
-    return { action_files: parsed.action_files.filter(path => typeof path === 'string').sort() };
+    if (!parsed || typeof parsed !== 'object') return null;
+    const paths = value => Array.isArray(value) ? value.filter(path => typeof path === 'string').sort() : [];
+    // `files` is the manifest list the repository already lets Dependabot update;
+    // `action_files` is the workflow list whose repins need no clearing label.
+    const declared = { action_files: paths(parsed.action_files), files: paths(parsed.files) };
+    if (!declared.action_files.length && !declared.files.length) return null;
+    return declared;
   } catch {
     // A missing or unreadable dependency policy grants no exemption.
     return null;
@@ -470,9 +475,15 @@ async function run({ github, context, core, policy, policySha, policyCommit, def
     core?.info?.(`Sweep recorded blocking statuses for ${failures.length} pull request(s): ${failures.map(item => `#${item.number} (${item.message})`).join(', ')}`);
     return { evaluated: targets.length, failures };
   }
-  const reported = isSweep ? evaluationErrors : failures;
-  // One failure at the end of the sweep, never one per pull request.
-  core?.setFailed?.(`${reported.length} pull request(s) failed governance: ${reported.map(item => `#${item.number}`).join(', ')}`);
+  // A blocked pull request already carries its verdict on the required
+  // `risk-gate` status, which is what branch protection reads. Failing the run
+  // as well turns one blocked pull request into one red run per later event, so
+  // only an evaluation error is a run failure.
+  if (evaluationErrors.length) {
+    core?.setFailed?.(`${evaluationErrors.length} pull request(s) could not be evaluated: ${evaluationErrors.map(item => `#${item.number} (${item.message})`).join(', ')}`);
+    return { evaluated: targets.length, failures };
+  }
+  core?.info?.(`Recorded blocking statuses for ${failures.length} pull request(s): ${failures.map(item => `#${item.number} (${item.message})`).join(', ')}`);
   return { evaluated: targets.length, failures };
 }
 

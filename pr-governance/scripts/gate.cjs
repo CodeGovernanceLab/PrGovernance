@@ -231,20 +231,25 @@ const isWorkflowPath = path => path.startsWith('.github/workflows/');
 
 // A Dependabot repin keeps the action and changes only its ref. Swapping in a
 // different action is a different change and takes the normal tier.
-function pureActionRepin(file) {
-  if (typeof file.patch !== 'string' || !file.patch) return false;
+function actionRepinTargets(file) {
+  if (typeof file.patch !== 'string' || !file.patch) return null;
   const changed = file.patch.split('\n')
     .filter(line => /^[+-]/.test(line) && !/^(?:\+\+\+|---)/.test(line))
     .map(line => ({ sign: line[0], text: line.slice(1) }));
   const pinned = changed.filter(entry => /^\s*-?\s*uses\s*:/.test(entry.text));
-  if (!pinned.length || pinned.length !== changed.length) return false;
+  if (!pinned.length || pinned.length !== changed.length) return null;
   const targets = sign => pinned.filter(entry => entry.sign === sign)
     .map(entry => /^\s*-?\s*uses\s*:\s*["']?([^@"'\s]+)@/.exec(entry.text)?.[1] ?? null);
   const removed = targets('-');
   const added = targets('+');
-  return removed.length > 0 && removed.length === added.length
-    && removed.every((target, index) => target !== null && target === added[index]);
+  if (!(removed.length > 0 && removed.length === added.length
+    && removed.every((target, index) => target !== null && target === added[index]))) return null;
+  return removed;
 }
+
+// The gate itself is bumped through the same Dependabot flow it enforces, so a
+// repin of this action cannot depend on a label the gated version would deny.
+const GOVERNANCE_ACTION = /^Pigbibi\/PrGovernance(?:\/|$)/i;
 
 // The files endpoint may omit large text patches. Collection can recover them
 // from an immutable compare diff; classification still requires exact counts.
@@ -262,6 +267,7 @@ function classify(files, expected, policy, options = {}) {
   assert(new Set(files.map(file => file.filename)).size === files.length, 'Duplicate file');
   const dependabot = options.dependabot || {};
   const allowlisted = dependabot.detected && Array.isArray(dependabot.action_files) ? dependabot.action_files : [];
+  const managed = dependabot.detected && Array.isArray(dependabot.managed_files) ? dependabot.managed_files : [];
   let tier = 'R0';
   const rules = [];
   let effectiveDiffLines = 0;
@@ -289,8 +295,17 @@ function classify(files, expected, policy, options = {}) {
     // A verified Dependabot update inside an allowlisted workflow is nothing but
     // a repin, so it may merge without a clearing label. Everything else in a
     // workflow definition still needs one.
-    if (fileTier === 'R2' && dependabot.detected && allowlisted.includes(file.filename)
-      && isWorkflowPath(file.filename) && !file.previous_filename && pureActionRepin(file)) fileTier = 'R1';
+    if (fileTier === 'R2' && dependabot.detected && isWorkflowPath(file.filename)
+      && !file.previous_filename) {
+      const repinned = actionRepinTargets(file);
+      if (repinned && (allowlisted.includes(file.filename)
+        || repinned.every(target => GOVERNANCE_ACTION.test(target)))) fileTier = 'R1';
+    }
+    // A verified Dependabot update confined to a manifest the repository lists in
+    // its own Dependabot policy is routine maintenance, not a hand-edited
+    // manifest: an AI review still gates it, but no clearing label is required.
+    if (fileTier === 'R2' && managed.includes(file.filename) && file.status === 'modified'
+      && !file.previous_filename) fileTier = 'R1';
     if (!LOCKFILE_OR_PROSE.test(file.filename) && !FIXTURE_PATH.test(file.filename)) {
       effectiveDiffLines += file.additions + file.deletions;
       if (file.status === 'added' && !TEST_PATH.test(file.filename) && file.additions > maxR1DiffLines) {
@@ -480,7 +495,8 @@ function unresolvedReviewerThreads(snapshot, policy) {
 }
 
 function dependabotEvidence(snapshot, policy) {
-  const result = { detected: false, action_files: [], template_exempt: true === policy.dependabot_template_exemption };
+  const result = { detected: false, action_files: [], managed_files: [],
+    template_exempt: true === policy.dependabot_template_exemption };
   if (snapshot.pr.user?.login !== DEPENDABOT) return result;
   const commits = snapshot.commits || [];
   // The commits API truncates at 250 entries; an incomplete history cannot prove
@@ -494,7 +510,13 @@ function dependabotEvidence(snapshot, policy) {
   const actionFiles = Array.isArray(policyFile?.action_files)
     ? policyFile.action_files.filter(path => typeof path === 'string').sort()
     : [];
-  return { detected: true, action_files: actionFiles, template_exempt: result.template_exempt };
+  // `files` is the repository's own declaration of the manifests Dependabot may
+  // update, so a verified update confined to them is routine maintenance.
+  const managedFiles = Array.isArray(policyFile?.files)
+    ? policyFile.files.filter(path => typeof path === 'string').sort()
+    : [];
+  return { detected: true, action_files: actionFiles, managed_files: managedFiles,
+    template_exempt: result.template_exempt };
 }
 
 function labelEvidence(snapshot, policy) {

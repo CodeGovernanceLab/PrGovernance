@@ -215,12 +215,30 @@ test('every collection endpoint is paginated with the maximum page size', async 
 test('the dependency policy is read from the trusted base only', async () => {
   const m = mock(fixture(), { dependabotPolicy: { action_files: ['.github/workflows/ci.yml'] } });
   const snapshot = await runner.collect(m.github, m.context, 42, BASE);
-  assert.deepEqual(snapshot.dependabotPolicy, { action_files: ['.github/workflows/ci.yml'] });
+  assert.deepEqual(snapshot.dependabotPolicy,
+    { action_files: ['.github/workflows/ci.yml'], files: [] });
   const reads = m.calls.filter(call => call.method === 'getContent');
   assert.deepEqual(reads.map(call => call.params), [{ path: runner.DEPENDABOT_POLICY_PATH, ref: BASE }]);
 });
 
 // -------------------------------------------------------------- verdicts ---
+
+test('a verified dependabot manifest bump merges without a clearing label', async () => {
+  const bubble = { filename: '.github/requirements-ci.txt', status: 'modified', sha: 'd'.repeat(40),
+    additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-pyyaml==6.0.3\n+pyyaml==6.0.4' };
+  const commits = [{ author: { id: 49699333, login: 'dependabot[bot]' },
+    committer: { id: 49699333, login: 'web-flow' },
+    commit: { verification: { verified: true } } }];
+  const f = receiptMarker(fixture({ files: [bubble], commits }));
+  f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
+  f.snapshot.dependabotPolicy = { files: ['.github/requirements-ci.txt'], action_files: [] };
+  const m = mock(f);
+  await runMock(m);
+  const gateStatus = m.statuses.find(status => status.context === 'risk-gate');
+  assert.equal(gateStatus.state, 'success');
+  assert.match(gateStatus.description, /^R1: /);
+  assert.equal(m.failures.length, 0);
+});
 
 test('a reviewed pull request publishes three success statuses and fails nothing', async () => {
   const f = receiptMarker(fixture());
@@ -232,14 +250,14 @@ test('a reviewed pull request publishes three success statuses and fails nothing
   assert.match(m.summary.join('\n'), /"reason": "review_complete"/);
 });
 
-test('an incomplete template fails the run once, after publishing', async () => {
+test('an incomplete template publishes a blocking status without failing the run', async () => {
   const f = receiptMarker(fixture());
   f.snapshot.pr.body = 'Nothing useful.';
   const m = mock(f);
   await runMock(m);
   assert.deepEqual(states(m), [['pr-template', 'failure'], ['ai-review', 'success'], ['risk-gate', 'failure']]);
-  assert.equal(m.failures.length, 1);
-  assert.match(m.failures[0], /#42/);
+  assert.equal(m.failures.length, 0);
+  assert.match(m.infos.join('\n'), /#42 \(pr_template_incomplete\)/);
 });
 
 test('an unchanged sweep appends no statuses and reports nothing', async () => {
@@ -365,12 +383,14 @@ test('schedule sweep fails the job when an evaluation error occurs', async () =>
   assert.deepEqual(result.failures.map(item => item.number), [42]);
 });
 
-test('pull_request_target fails when an R2 PR lacks a clearing label', async () => {
+test('pull_request_target blocks an R2 PR without a clearing label and stays green', async () => {
   const f = receiptMarker(fixture({ path: 'config/settings.json' }));
   const m = mock(f, { eventName: 'pull_request_target' });
   const result = await runMock(m);
-  assert.equal(m.failures.length, 1);
-  assert.match(m.failures[0], /#42/);
+  // The required `risk-gate` status carries the block; the run itself only
+  // fails when evaluation errors, so a parked pull request cannot red the tab.
+  assert.equal(m.failures.length, 0);
+  assert.match(m.infos.join('\n'), /#42 \(clearing_label_required\)/);
   assert.equal(m.statuses.find(status => status.context === 'risk-gate').state, 'failure');
   assert.deepEqual(result.failures.map(item => item.number), [42]);
 });
@@ -546,7 +566,7 @@ test('the runner reports every failing pull request once at the end of a sweep',
   await runMock(m);
   assert.deepEqual([...evaluated].sort(), [42, 43]);
   assert.equal(m.failures.length, 1);
-  assert.match(m.failures[0], /#42, #43/);
+  assert.match(m.failures[0], /#42 .*#43 /);
 });
 
 test('a failing status publication does not abort later pull requests', async () => {
@@ -655,7 +675,7 @@ test('a blob with null isBinary and without truncation fails closed', async () =
 test('deleting a binary at a protected path still requires a clearing label', async () => {
   const { m } = binaryDeletion('config/example.png');
   await runMock(m);
-  assert.equal(m.failures.length, 1);
+  assert.equal(m.failures.length, 0);
   assert.equal(m.statuses.find(status => status.context === 'risk-gate').description,
     'R2: needs owner-approved or agent-approved');
 });

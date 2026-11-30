@@ -45,6 +45,16 @@ deployment workflow and is exempt from the gate.
 The tiers come from the engine's path rules plus the repository's `r2_paths`.
 `r0_paths` can only lower a path that has no sensitive token.
 
+A verified Dependabot update is not hand-edited configuration, so two narrow
+exemptions keep routine maintenance moving. An update confined to the manifests
+the repository lists in `.github/scripts/dependabot-policy.json` under `files`
+is R1.
+
+A repin of `Pigbibi/PrGovernance` itself is R1 in any workflow: the gate cannot
+be upgraded through a label the gated version refuses to grant. Everything else
+a dependency bot touches keeps its normal tier, and both exemptions still need
+the reviewer receipt.
+
 Clearing labels: `owner-approved` (owner only) and `agent-approved` (any actor
 with write permission). A label added by a coding agent is evidence that the
 agent judged the change, not a substitute for the reviewer receipt. Only the

@@ -348,6 +348,45 @@ test('an allowlisted action bump is not high risk, a different workflow still is
     additions: 2, deletions: 1,
     patch: '@@ -1,2 +1,2 @@\n-      - uses: actions/checkout@v5\n+      - uses: actions/checkout@v6\n+      if: false' }]);
   assert.equal(evaluate(extra).tier, 'R2');
+
+test('a verified dependency bump confined to a declared manifest is not high risk', () => {
+  const commits = [{ author: { login: 'dependabot[bot]' }, committer: { login: 'web-flow' },
+    commit: { verification: { verified: true } } }];
+  const bump = path => ({ filename: path, status: 'modified', sha: 'd'.repeat(40), additions: 1, deletions: 1,
+    patch: '@@ -1 +1 @@\n-pyyaml==6.0.3\n+pyyaml==6.0.4' });
+  const build = files => {
+    const f = fixture({ files, commits });
+    f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
+    f.snapshot.dependabotPolicy = { files: ['.github/requirements-ci.txt'], action_files: [] };
+    return f;
+  };
+  assert.equal(evaluate(build([bump('.github/requirements-ci.txt')])).tier, 'R1');
+  // A manifest outside the declaration is still a hand-editable config path.
+  assert.equal(evaluate(build([bump('.github/requirements.txt')])).tier, 'R2');
+  const human = build([bump('.github/requirements-ci.txt')]);
+  human.snapshot.pr.user = { id: 7, login: 'author', type: 'User' };
+  human.snapshot.commits = [{ author: { id: 7, login: 'author' }, committer: { id: 7, login: 'author' },
+    commit: { verification: { verified: false } } }];
+  assert.equal(evaluate(human).tier, 'R2');
+});
+
+test('a verified governance action repin is not high risk in any workflow', () => {
+  const commits = [{ author: { login: 'dependabot[bot]' }, committer: { login: 'web-flow' },
+    commit: { verification: { verified: true } } }];
+  const repin = (path, target) => ({ filename: path, status: 'modified', sha: 'd'.repeat(40),
+    additions: 1, deletions: 1,
+    patch: `@@ -1 +1 @@\n-        uses: ${target}@${'1'.repeat(40)}\n+        uses: ${target}@${'2'.repeat(40)}` });
+  const build = file => {
+    const f = fixture({ files: [file], commits });
+    f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
+    f.snapshot.dependabotPolicy = { files: [], action_files: ['.github/workflows/ci.yml'] };
+    return f;
+  };
+  const governance = repin('.github/workflows/risk-gate.yml', 'Pigbibi/PrGovernance/pr-governance');
+  assert.equal(evaluate(build(governance)).tier, 'R1');
+  const other = repin('.github/workflows/release.yml', 'actions/checkout');
+  assert.equal(evaluate(build(other)).tier, 'R2');
+});
   const human = build([bump('.github/workflows/ci.yml')]);
   human.snapshot.pr.user = { id: 7, login: 'author' };
   assert.equal(evaluate(human).tier, 'R2');
