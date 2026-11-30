@@ -137,11 +137,12 @@ function labelEvent(clone, options = {}) {
 
 // The immutable `clearing-label` record written by the record_label step.
 function clearRecord(clone, record, options = {}) {
+  const suffix = options.receipt === undefined || options.receipt === null ? '' : `, receipt ${options.receipt}`;
   clone.snapshot.statuses.push({
     context: 'clearing-label',
     state: 'success',
     description: options.description
-      ?? `${record.name} for PR ${clone.snapshot.pr.number} at event ${record.id} on this head`,
+      ?? `${record.name} for PR ${clone.snapshot.pr.number} at event ${record.id} on this head${suffix}`,
     creator: { id: 41898282, login: 'github-actions[bot]' },
   });
   return clone;

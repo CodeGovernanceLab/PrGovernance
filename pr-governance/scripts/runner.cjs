@@ -257,7 +257,7 @@ function snapshotVersion(snapshot) {
 // clearing label was added to, and the payload carries no event id. Matching the
 // addition's own timestamp against the timeline names that exact addition, so a
 // revoked and re-added label cannot reuse an earlier record.
-async function recordLabel({ github, context, core }) {
+async function recordLabel({ github, context, core, policy }) {
   if (context.eventName !== 'pull_request_target' || context.payload?.action !== 'labeled') return null;
   const label = context.payload.label?.name;
   if (!gate.CLEARING_LABELS.includes(label) && label !== gate.DISMISSAL_LABEL) return null;
@@ -273,7 +273,19 @@ async function recordLabel({ github, context, core }) {
   // could credit the wrong head, so this delivery records nothing.
   if (matches.length !== 1) return null;
   const event = matches[0];
-  const description = `${label} for PR ${pull.number} at event ${event.id} on this head`;
+  // A dismissal is a claim about one review, so the record names that receipt.
+  let suffix = '';
+  if (label === gate.DISMISSAL_LABEL) {
+    const comments = await github.paginate(github.rest.issues.listComments,
+      { ...context.repo, issue_number: pull.number, per_page: 100 });
+    const receipt = policy ? gate.latestReceipt(comments, policy) : null;
+    if (!receipt) {
+      core?.info?.(`No reviewer receipt on #${pull.number}; the dismissal records nothing`);
+      return null;
+    }
+    suffix = `, receipt ${receipt.comment.id}`;
+  }
+  const description = `${label} for PR ${pull.number} at event ${event.id} on this head${suffix}`;
   const target = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
   await github.rest.repos.createCommitStatus({ ...context.repo, sha: pull.head.sha,
     context: 'clearing-label', state: 'success', description, target_url: target });

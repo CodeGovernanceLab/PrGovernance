@@ -27,6 +27,7 @@ const CLEARING_LABELS = ['owner-approved', 'agent-approved'];
 // create a commit status, so the publisher has to be part of the claim: without
 // this check a forged record could carry an old label event onto a new head.
 const PUBLISHER = { id: 41898282, login: 'github-actions[bot]' };
+const STATUS_RECEIPT = /, receipt (\d+)$/;
 // Dismissing a reviewer finding is a different claim from clearing a risk
 // tier, and only the owner may make it.
 const DISMISSAL_LABEL = 'owner-review-dismissed';
@@ -449,12 +450,11 @@ function matchesAnyReviewer(user, chain) {
   return chain.some(reviewer => matchesReviewer(user, reviewer));
 }
 
-function reviewerEvidence(snapshot, policy, now) {
-  const chain = reviewerChain(policy);
-  const primary = chain[0];
-  const empty = { provider: primary.provider, state: 'pending', reason: 'review_pending', comment_id: null,
-    receipt_at: null, format: null, commit_sha: null, coverage: null, unresolved: null };
-  const candidates = (snapshot.comments || [])
+// The newest marker-bearing comment wins before its contents are judged: a newer
+// malformed or blocking marker must not fall back to an older clean one. The
+// record step uses the same selector so a dismissal can name its receipt.
+function receiptCandidates(comments, chain) {
+  return (comments || [])
     .filter(comment => matchesAnyReviewer(comment.user, chain) && typeof comment.body === 'string'
       && carriesMarker(comment.body))
     .map(comment => {
@@ -462,9 +462,19 @@ function reviewerEvidence(snapshot, policy, now) {
       return { comment, stamp: Date.parse(comment.updated_at) };
     })
     .sort((left, right) => (right.stamp || 0) - (left.stamp || 0) || right.comment.id - left.comment.id);
+}
+
+function latestReceipt(comments, policy) {
+  return receiptCandidates(comments, reviewerChain(policy))[0] ?? null;
+}
+
+function reviewerEvidence(snapshot, policy, now) {
+  const chain = reviewerChain(policy);
+  const primary = chain[0];
+  const empty = { provider: primary.provider, state: 'pending', reason: 'review_pending', comment_id: null,
+    receipt_at: null, format: null, commit_sha: null, coverage: null, unresolved: null };
+  const candidates = receiptCandidates(snapshot.comments, chain);
   if (!candidates.length) return empty;
-  // The newest marker-bearing comment wins before its contents are judged: a
-  // newer malformed or blocking marker must not fall back to an older clean one.
   const { comment, stamp } = candidates[0];
   // The receipt timestamp travels with the evidence so a dismissal can be bound
   // to the review it was granted against.
@@ -558,12 +568,14 @@ function labelEvidence(snapshot, policy) {
   return { applied, records, present: [...present].filter(name => CLEARING_LABELS.includes(name)).sort() };
 }
 
-// A dismissal is a claim about the review the owner read. A receipt newer than
-// the dismissal is a different claim, so the dismissal stops applying.
+// A dismissal is a claim about one specific review. A newer receipt is a
+// different claim, so the dismissal stops applying.
 function dismissalApplies(review, dismissal) {
   if (!dismissal.applied) return false;
-  if (!Number.isFinite(review.receipt_at) || !Number.isFinite(dismissal.applied.created_at)) return false;
-  return dismissal.applied.created_at >= review.receipt_at;
+  // Complete coverage is part of the verdict being dismissed: dismissing a
+  // partial review would clear a claim the reviewer never finished making.
+  if (review.coverage !== 'complete') return false;
+  return dismissal.applied.receipt_id === review.comment_id;
 }
 
 // A dismissed finding is the owner's claim that the reviewer is wrong. The claim
@@ -579,8 +591,14 @@ function dismissalEvidence(snapshot, policy) {
   if (latest.actor?.id !== policy.owner?.user_id) return { applied: null };
   if (!Number.isSafeInteger(latest.id) || latest.id < 1 || !Number.isSafeInteger(latest.actor?.id)) return { applied: null };
   const expected = `${DISMISSAL_LABEL} for PR ${snapshot.pr.number} at event ${latest.id} on this head`;
-  if (!boundRecord(snapshot.statuses, expected)) return { applied: null };
-  return { applied: { event_id: latest.id, actor_id: latest.actor.id,
+  // The record names the receipt the owner judged; the selector may move on.
+  const record = (snapshot.statuses || []).find(status => status.context === 'clearing-label'
+    && status.state === 'success' && STATUS_RECEIPT.test(status.description ?? '')
+    && status.description.startsWith(`${expected}, receipt `)
+    && status.creator?.id === PUBLISHER.id && status.creator?.login === PUBLISHER.login);
+  if (!record) return { applied: null };
+  const receiptId = Number(STATUS_RECEIPT.exec(record.description)[1]);
+  return { applied: { event_id: latest.id, receipt_id: receiptId, actor_id: latest.actor.id,
     actor_login: latest.actor.login ?? null, created_at: Number.isFinite(created) ? created : null } };
 }
 
@@ -598,6 +616,21 @@ const GATE_TEXT = {
   pr_template_incomplete: 'PR template incomplete',
   ai_review_pending: 'waiting for reviewer',
 };
+
+// A published dismissal must not outlive its claim: when it stops applying, the
+// green audit context is replaced with a failing one instead of being left behind.
+function dismissalStatus(review, dismissal, snapshot) {
+  if (review.reason === 'review_dismissed') {
+    const who = dismissal.applied.actor_login ? ` by ${dismissal.applied.actor_login}` : '';
+    return [{ context: 'review-dismissal', state: 'success',
+      description: `owner${who} dismissed findings on receipt ${dismissal.applied.receipt_id}` }];
+  }
+  const published = (snapshot.statuses || []).some(status => status.context === 'review-dismissal'
+    && status.state === 'success' && status.creator?.id === PUBLISHER.id);
+  if (!published) return [];
+  return [{ context: 'review-dismissal', state: 'failure',
+    description: 'dismissal no longer applies to the selected receipt' }];
+}
 
 function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 1000)) {
   validatePolicy(policy);
@@ -666,7 +699,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
       coverage: review.coverage, unresolved: review.unresolved, state: review.state, reason: review.reason },
     threads: (snapshot.threads || []).map(stableThread),
     labels: { applied: labels.applied, records: labels.records },
-    dismissal: dismissal.applied,
+    dismissal: review.reason === 'review_dismissed' ? dismissal.applied : null,
     template: { ok: template.ok, exempt: template.exempt },
     dependabot,
     commits: (snapshot.commits || []).map(commit => ({ author: commit.author?.login ?? null,
@@ -691,8 +724,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
       { context: 'pr-template', state: template.state, description: template.description },
       { context: 'ai-review', state: review.state, description: REVIEW_TEXT[review.reason] },
       { context: 'risk-gate', state: gateState, description: gateDescription },
-      ...(review.reason === 'review_dismissed' ? [{ context: 'review-dismissal', state: 'success',
-        description: `owner dismissed reviewer findings at event ${dismissal.applied.event_id}` }] : []),
+      ...dismissalStatus(review, dismissal, snapshot),
     ],
   };
 }
@@ -722,5 +754,6 @@ module.exports = {
   sha256Hex, canonical, digest, isSha,
   validatePolicy, reviewerChain, validateReviewer, pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
-  reviewerEvidence, dependabotEvidence, labelEvidence, dismissalEvidence, templateVerdict, evaluate,
+  reviewerEvidence, dependabotEvidence, labelEvidence, dismissalEvidence, latestReceipt,
+  templateVerdict, evaluate,
 };

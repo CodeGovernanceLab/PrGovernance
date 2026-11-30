@@ -61,11 +61,12 @@ agent judged the change, not a substitute for the reviewer receipt. Only the
 owner may add or remove `owner-approved`; agents must never touch it.
 
 `owner-review-dismissed` is a third, separate claim: the owner says the reviewer
-findings are wrong. It clears only a findings verdict, and only on the head the
-label was recorded on. A review posted after the dismissal supersedes it.
+findings are wrong. It clears only a findings verdict, and only the receipt the
+record names. A later review is a different claim and needs its own dismissal.
 
-Every label claim is bound to a `clearing-label` record that only the gate's own
-workflow may publish; a record from any other publisher is ignored.
+Every label claim is bound to a `clearing-label` record published by the gate's
+workflow identity; a record from another publisher is ignored, which raises the
+bar for a forged binding rather than removing the risk.
 
 Missing, partial, expired or malformed evidence keeps blocking, and so does an
 unresolved review thread. A dismissal leaves a `review-dismissal` context on the

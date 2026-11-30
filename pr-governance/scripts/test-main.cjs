@@ -113,8 +113,10 @@ test('recording a label is a separate dispatch path', async () => {
     rest: {
       issues: { listEvents: async () => ({ data: [] }) },
       repos: {
-        // Evaluation would need this; the record path must never get here.
-        get: async () => { throw new Error('recording must not read the repository'); },
+        ...githubFor({ ...POLICY, owner: { user_id: 7, login: 'synthetic-owner' } }).rest.repos,
+        // Only the trusted policy may be read; a pull request must never be evaluated here.
+        pulls: undefined,
+        listCommitStatusesForRef: async () => { throw new Error('recording must not evaluate'); },
         createCommitStatus: async params => { written.push(params); return { data: params }; },
       },
     },
@@ -126,6 +128,51 @@ test('recording a label is a separate dispatch path', async () => {
   }));
   assert.equal(result.event_id, 11);
   assert.deepEqual(written.map(item => [item.context, item.state]), [['clearing-label', 'success']]);
+});
+
+test('a dismissal record names the receipt it clears and needs one', async () => {
+  const owner = { user_id: 7, login: 'synthetic-owner' };
+  const policy = { ...POLICY, owner };
+  const labeled = {
+    action: 'labeled',
+    label: { name: 'owner-review-dismissed' },
+    pull_request: { number: 7, state: 'open', updated_at: '2026-01-01T00:00:00Z',
+      head: { sha: 'b'.repeat(40) }, base: { ref: 'main' } },
+  };
+  const build = comments => {
+    const written = [];
+    const github = {
+      paginate: async method => (method === github.rest.issues.listComments
+        ? comments
+        : [{ id: 11, event: 'labeled', created_at: '2026-01-01T00:00:00Z',
+          label: { name: 'owner-review-dismissed' }, actor: { id: owner.user_id, login: owner.login } }]),
+      rest: {
+        issues: { listEvents: async () => ({ data: [] }), listComments: async () => ({ data: [] }) },
+        ...githubFor(policy).rest,
+      },
+    };
+    github.rest.repos.createCommitStatus = async params => { written.push(params); return { data: params }; };
+    return { github, written };
+  };
+  const receipt = {
+    id: 77, user: { id: POLICY.reviewer.user_id, login: POLICY.reviewer.login, type: 'Bot' },
+    body: '<!-- codex-review-receipt:v1 {"review":{"commit_sha":"bb","coverage":"complete","unresolved_findings":true}} -->',
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+  };
+  const context = { eventName: 'pull_request_target', repo: { owner: 'example-org', repo: 'example-repo' },
+    payload: labeled, serverUrl: 'https://github.example', runId: 9 };
+
+  const withReceipt = build([receipt]);
+  await withEnvironment({ GOVERNANCE_RECORD_LABEL: 'true' }, () => main.runGate({
+    github: withReceipt.github, core: { info() {}, warning() {} }, context }));
+  assert.match(withReceipt.written[0].description, /, receipt 77$/);
+
+  // Nothing to dismiss means nothing is recorded, so no stale claim can exist.
+  const without = build([]);
+  const result = await withEnvironment({ GOVERNANCE_RECORD_LABEL: 'true' }, () => main.runGate({
+    github: without.github, core: { info() {}, warning() {} }, context }));
+  assert.equal(result, null);
+  assert.deepEqual(without.written, []);
 });
 
 test('an unreadable policy publishes blocking statuses instead of stale successes', async () => {
