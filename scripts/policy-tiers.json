@@ -1,0 +1,63 @@
+{
+  "tiers": {
+    "strict": {
+      "blocking_severity": "P2",
+      "block_unresolved_threads": true
+    },
+    "standard": {
+      "blocking_severity": "P1",
+      "block_unresolved_threads": false
+    },
+    "relaxed": {
+      "blocking_severity": "P0",
+      "block_unresolved_threads": false
+    }
+  },
+  "repositories": {
+    "GdeiAssistant/.github": "standard",
+    "GdeiAssistant/GdeiAssistant": "standard",
+    "GdeiAssistant/GdeiAssistant-Android": "standard",
+    "GdeiAssistant/GdeiAssistant-WechatApp": "standard",
+    "GdeiAssistant/GdeiAssistant-iOS": "standard",
+    "Pigbibi/AiPrReviewer": "relaxed",
+    "Pigbibi/GoogleVoicePulseBot": "relaxed",
+    "Pigbibi/PhotoCull": "relaxed",
+    "Pigbibi/PhotoStory": "relaxed",
+    "Pigbibi/PrGovernance": "standard",
+    "Pigbibi/PushPlusSmsToTelegram": "relaxed",
+    "Pigbibi/TelecomMonthlyClaim": "relaxed",
+    "Pigbibi/TelegramAgentBot": "relaxed",
+    "Pigbibi/TelegramAutoSignBot": "relaxed",
+    "QuantStrategyLab/.github": "standard",
+    "QuantStrategyLab/AlpacaPlatform": "strict",
+    "QuantStrategyLab/BinancePlatform": "strict",
+    "QuantStrategyLab/CharlesSchwabPlatform": "strict",
+    "QuantStrategyLab/CnEquitySnapshotPipelines": "standard",
+    "QuantStrategyLab/CnEquityStrategies": "strict",
+    "QuantStrategyLab/CryptoLivePoolPipelines": "strict",
+    "QuantStrategyLab/CryptoStrategies": "strict",
+    "QuantStrategyLab/FirstradePlatform": "strict",
+    "QuantStrategyLab/FuseControl": "strict",
+    "QuantStrategyLab/HkEquitySnapshotPipelines": "standard",
+    "QuantStrategyLab/HkEquityStrategies": "strict",
+    "QuantStrategyLab/IBKRGatewayManager": "strict",
+    "QuantStrategyLab/InteractiveBrokersPlatform": "strict",
+    "QuantStrategyLab/InvestmentResearchAssistant": "standard",
+    "QuantStrategyLab/LongBridgePlatform": "strict",
+    "QuantStrategyLab/MarketSignalSources": "standard",
+    "QuantStrategyLab/MonitorDeployPilot": "strict",
+    "QuantStrategyLab/PoliticalEventTrackingResearch": "standard",
+    "QuantStrategyLab/QmtPlatform": "strict",
+    "QuantStrategyLab/QuantAIService": "standard",
+    "QuantStrategyLab/QuantAdvisorResearch": "standard",
+    "QuantStrategyLab/QuantPlatformKit": "strict",
+    "QuantStrategyLab/QuantRuntimeSettings": "strict",
+    "QuantStrategyLab/QuantStrategyPlugins": "standard",
+    "QuantStrategyLab/ResearchSignalContextPipelines": "standard",
+    "QuantStrategyLab/SchwabTokenAutoRefresher": "strict",
+    "QuantStrategyLab/ShadowResearch": "standard",
+    "QuantStrategyLab/UsEquitySnapshotPipelines": "standard",
+    "QuantStrategyLab/UsEquityStrategies": "strict",
+    "QuantStrategyLab/quantstrategylab.github.io": "standard"
+  }
+}
