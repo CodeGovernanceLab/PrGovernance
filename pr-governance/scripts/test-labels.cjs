@@ -239,7 +239,7 @@ test('the record step ignores everything that is not a clearing label addition',
     recordContext(context => { context.eventName = 'pull_request'; }),
     recordContext(context => { context.payload.pull_request.state = 'closed'; }),
     recordContext(context => { context.payload.pull_request.head = {}; }),
-    recordContext(context => { context.payload.pull_request.updated_at = null; }),
+    recordContext(context => { context.payload.pull_request.number = null; }),
   ];
   for (const context of cases) {
     const m = recordMock([event()]);
@@ -248,16 +248,20 @@ test('the record step ignores everything that is not a clearing label addition',
   }
 });
 
-test('an ambiguous same-second addition records nothing', async () => {
+test('the newest addition wins when two land in the same second', async () => {
   const m = recordMock([event(), event({ id: 5001 })]);
-  assert.equal(await runner.recordLabel({ github: m.github, context: recordContext(), core: m.core }), null);
-  assert.deepEqual(m.statuses, []);
+  const record = await runner.recordLabel({ github: m.github, context: recordContext(), core: m.core });
+  assert.equal(record.event_id, 5001);
+  assert.equal(m.statuses.length, 1);
 });
 
-test('an addition whose timestamp does not match any event records nothing', async () => {
+test('an addition is recorded even when the pull request moved on', async () => {
+  // The delivery reads the timeline after the label; anything that touches the
+  // pull request in between used to make the record disappear.
   const m = recordMock([event({ created_at: '2026-01-01T00:00:09Z' })]);
-  assert.equal(await runner.recordLabel({ github: m.github, context: recordContext(), core: m.core }), null);
-  assert.deepEqual(m.statuses, []);
+  const record = await runner.recordLabel({ github: m.github, context: recordContext(), core: m.core });
+  assert.equal(record.event_id, 5000);
+  assert.equal(m.statuses.length, 1);
 });
 
 test('a label event without an actor cannot be recorded', async () => {

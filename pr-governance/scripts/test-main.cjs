@@ -128,6 +128,42 @@ test('recording a label is a separate dispatch path', async () => {
   assert.deepEqual(written.map(item => [item.context, item.state]), [['clearing-label', 'success']]);
 });
 
+test('a label touched by a later comment is still recorded', async () => {
+  const owner = { user_id: 7, login: 'synthetic-owner' };
+  const policy = { ...POLICY, owner };
+  const written = [];
+  // The pull request moved on after the label: `updated_at` no longer matches the
+  // event, which is exactly the case that used to leave the label unbound.
+  const labeled = {
+    action: 'labeled',
+    label: { name: 'agent-approved' },
+    pull_request: { number: 7, state: 'open', updated_at: '2026-01-01T00:05:00Z',
+      head: { sha: 'b'.repeat(40) }, base: { ref: 'main' } },
+  };
+  const events = [
+    { id: 10, event: 'labeled', created_at: '2026-01-01T00:00:00Z',
+      label: { name: 'agent-approved' }, actor: { id: 42, login: 'agent' } },
+    { id: 12, event: 'labeled', created_at: '2026-01-01T00:01:00Z',
+      label: { name: 'agent-approved' }, actor: { id: 42, login: 'agent' } },
+    { id: 11, event: 'commented', created_at: '2026-01-01T00:02:00Z', actor: { id: 42, login: 'agent' } },
+  ];
+  const github = {
+    paginate: async method => (method === github.rest.issues.listComments ? [] : events),
+    rest: {
+      issues: { listEvents: async () => ({ data: [] }), listComments: async () => ({ data: [] }) },
+      ...githubFor(policy).rest,
+    },
+  };
+  github.rest.repos.createCommitStatus = async params => { written.push(params); return { data: params }; };
+  const context = { eventName: 'pull_request_target', repo: { owner: 'example-org', repo: 'example-repo' },
+    payload: labeled, serverUrl: 'https://github.example', runId: 9 };
+
+  const result = await withEnvironment({ GOVERNANCE_RECORD_LABEL: 'true' }, () => main.runGate({
+    github, core: { info() {}, warning() {} }, context }));
+  assert.equal(result.event_id, 12, 'the newest addition of the label is recorded');
+  assert.match(written[0].description, /at event 12 on this head$/);
+});
+
 test('an unreadable policy publishes blocking statuses instead of stale successes', async () => {
   const written = [];
   const failed = [];

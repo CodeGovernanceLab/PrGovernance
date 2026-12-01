@@ -263,16 +263,17 @@ async function recordLabel({ github, context, core }) {
   if (!gate.CLEARING_LABELS.includes(label)) return null;
   const pull = context.payload.pull_request;
   if (!pull || pull.state !== 'open' || !pull.head?.sha || !Number.isSafeInteger(pull.number)) return null;
-  const addedAt = pull.updated_at;
-  if (!addedAt) return null;
   const events = await github.paginate(github.rest.issues.listEvents,
     { ...context.repo, issue_number: pull.number, per_page: 100 });
-  const matches = events.filter(event => event.event === 'labeled' && event.label?.name === label
-    && event.created_at === addedAt && Number.isSafeInteger(event.actor?.id));
-  // Two additions in the same second cannot be told apart; recording either
-  // could credit the wrong head, so this delivery records nothing.
-  if (matches.length !== 1) return null;
-  const event = matches[0];
+  // The newest addition of this label is the one this delivery is for. Matching
+  // on the pull request's `updated_at` instead lost the record whenever anything
+  // else touched the pull request between the label and this read, which left
+  // the label present but unbound.
+  const event = events
+    .filter(entry => entry.event === 'labeled' && entry.label?.name === label
+      && Number.isSafeInteger(entry.id) && Number.isSafeInteger(entry.actor?.id))
+    .sort((left, right) => right.id - left.id)[0];
+  if (!event) return null;
   const description = `${label} for PR ${pull.number} at event ${event.id} on this head`;
   const target = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
   await github.rest.repos.createCommitStatus({ ...context.repo, sha: pull.head.sha,
