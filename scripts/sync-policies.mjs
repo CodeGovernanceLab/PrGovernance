@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// Apply one policy tier per repository from scripts/policy-tiers.json.
+//
+//   node scripts/sync-policies.mjs [--dry-run] [--org <login>]
+//
+// Every repository in the manifest gets the two policy fields of its tier. A
+// repository that already matches is skipped, a failure stays inside the
+// repository it happened in, and one branch and pull request are opened.
+
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const POLICY = '.github/governance/policy.json';
+const BRANCH = 'chore/policy-tier';
+
+// The fields this script owns. Anything else in a policy file is left alone.
+export const FIELDS = ['blocking_severity', 'block_unresolved_threads'];
+
+export function applyTier(policy, tier) {
+  const next = { ...policy };
+  for (const field of FIELDS) {
+    if (tier[field] === undefined) delete next[field];
+    else next[field] = tier[field];
+  }
+  return next;
+}
+
+export function sameTier(policy, tier) {
+  return FIELDS.every(field => policy[field] === tier[field]);
+}
+
+const gh = (...argv) => execFileSync('gh', argv, { encoding: 'utf8' });
+const api = path => JSON.parse(gh('api', path));
+
+function retry(read, attempts = 3) {
+  let last;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return read();
+    } catch (error) {
+      last = error;
+      if (!/EOF|ECONNRESET|connection reset|timeout/i.test(error.message)) throw error;
+    }
+  }
+  throw last;
+}
+
+function put(repo, content, blobSha, branch, message) {
+  const payload = JSON.stringify({
+    message, branch, sha: blobSha,
+    content: Buffer.from(content, 'utf8').toString('base64'),
+  });
+  try {
+    execFileSync('gh', ['api', '-X', 'PUT', `repos/${repo}/contents/${POLICY}`, '--input', '-'],
+      { input: payload, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (error) {
+    if (!/unexpected EOF|ECONNRESET|connection reset|timeout/i.test(error.message)) throw error;
+    execFileSync('gh', ['api', '-X', 'PUT', `repos/${repo}/contents/${POLICY}`, '--input', '-'],
+      { input: payload, stdio: ['pipe', 'pipe', 'pipe'] });
+  }
+}
+
+function openPull(repo, base, title, body) {
+  const rows = JSON.parse(gh('pr', 'list', '-R', repo, '--state', 'open', '--json', 'headRefName,url'));
+  const existing = rows.find(row => row.headRefName === BRANCH);
+  if (existing) return existing.url;
+  return gh('pr', 'create', '-R', repo, '--title', title, '--body', body,
+    '--base', base, '--head', BRANCH).trim();
+}
+
+function main(argv) {
+  const dryRun = argv.includes('--dry-run');
+  const orgIndex = argv.indexOf('--org');
+  const onlyOrg = orgIndex === -1 ? null : argv[orgIndex + 1];
+  const manifest = JSON.parse(readFileSync(join(HERE, 'policy-tiers.json'), 'utf8'));
+  const entries = Object.entries(manifest.repositories)
+    .filter(([repo]) => !onlyOrg || repo.startsWith(`${onlyOrg}/`));
+
+  let opened = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  for (const [repo, tierName] of entries) {
+    const tier = manifest.tiers[tierName];
+    let base, meta, policy;
+    try {
+      base = api(`repos/${repo}`).default_branch;
+      meta = retry(() => api(`repos/${repo}/contents/${POLICY}?ref=${base}`));
+      policy = JSON.parse(Buffer.from(meta.content, 'base64').toString('utf8'));
+    } catch (error) {
+      console.log(`${repo}: unreadable (${error.message.split('\n')[0]})`);
+      failed += 1;
+      continue;
+    }
+    if (sameTier(policy, tier)) {
+      console.log(`${repo}: already ${tierName}`);
+      skipped += 1;
+      continue;
+    }
+    const next = applyTier(policy, tier);
+    if (dryRun) {
+      console.log(`${repo}: would set ${JSON.stringify(tier)} (${tierName})`);
+      opened += 1;
+      continue;
+    }
+    try {
+      try {
+        api(`repos/${repo}/git/ref/heads/${BRANCH}`);
+      } catch {
+        const head = api(`repos/${repo}/git/ref/heads/${base}`).object.sha;
+        gh('api', '-X', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/heads/${BRANCH}`, '-f', `sha=${head}`);
+      }
+      put(repo, `${JSON.stringify(next, null, 2)}\n`, meta.sha, BRANCH,
+        `chore(governance): apply the ${tierName} policy tier`);
+      const body = [
+        '## AI assistance', '', 'DeepSeek Harness prepared the policy change and this body.', '',
+        '## What changed', '',
+        `\`${POLICY}\` now sets \`blocking_severity: ${tier.blocking_severity}\` and`,
+        `\`block_unresolved_threads: ${tier.block_unresolved_threads}\`.`, '',
+        '## How verified', '',
+        'The fields are validated by the gate schema; the action validates the policy at',
+        'load time, and this change touches no other field.', '',
+        '## Why', '',
+        `This repository is classified ${tierName}: ${tier.blocking_severity} findings block,`,
+        'and the tier decides whether an unresolved review thread can park a change.', '',
+        '## Risk', '', 'R2, policy only.', '',
+      ].join('\n');
+      console.log(`${repo}: ${openPull(repo, base, `chore(governance): apply the ${tierName} policy tier`, body)}`);
+      opened += 1;
+    } catch (error) {
+      console.error(`${repo}: failed (${error.message.split('\n')[0]})`);
+      failed += 1;
+    }
+  }
+  console.log(`\n${dryRun ? 'would open' : 'opened'} ${opened}, skipped ${skipped}, failed ${failed}.`);
+  return failed ? 1 : 0;
+}
+
+if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+  process.exit(main(process.argv.slice(2)));
+}
