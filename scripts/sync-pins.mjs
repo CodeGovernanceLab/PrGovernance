@@ -147,11 +147,22 @@ function main(argv) {
       skipped += 1;
       continue;
     }
+    const branch = `chore/pin-prgovernance-${short}`;
+    let branchExists = false;
+    try {
+      api(`repos/${repo}/git/ref/heads/${branch}`);
+      branchExists = true;
+    } catch {
+      branchExists = false;
+    }
+    // A re-run must read each file from the branch it already wrote, or the blob
+    // sha it sends belongs to the base branch and the write is refused.
+    const readRef = branchExists ? branch : base;
     const pending = [];
     try {
       for (const name of workflowFiles(repo)) {
         const path = `.github/workflows/${name}`;
-        const { content, sha: blob } = fileAt(repo, path, base);
+        const { content, sha: blob } = fileAt(repo, path, readRef);
         const refs = replacementRefs(content, sha);
         if (!refs.length) continue;
         const odd = refs.filter(ref => !SHA.test(ref));
@@ -173,9 +184,8 @@ function main(argv) {
       opened += 1;
       continue;
     }
-    const branch = `chore/pin-prgovernance-${short}`;
     try {
-      createBranch(repo, branch, base);
+      if (!branchExists) createBranch(repo, branch, base);
       for (const item of pending) {
         const next = item.refs.reduce((text, ref) => text.split(ref).join(sha), item.content);
         put(repo, item.path, next, item.blob, branch, `chore(governance): pin ${ACTION} to ${short}`);
