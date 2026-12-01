@@ -269,11 +269,14 @@ async function recordLabel({ github, context, core }) {
   // on the pull request's `updated_at` instead lost the record whenever anything
   // else touched the pull request between the label and this read, which left
   // the label present but unbound.
-  const event = events
-    .filter(entry => entry.event === 'labeled' && entry.label?.name === label
-      && Number.isSafeInteger(entry.id) && Number.isSafeInteger(entry.actor?.id))
+  const newest = events
+    .filter(entry => (entry.event === 'labeled' || entry.event === 'unlabeled')
+      && entry.label?.name === label && Number.isSafeInteger(entry.id))
     .sort((left, right) => right.id - left.id)[0];
-  if (!event) return null;
+  // A removal is the newest event for this label, so this delivery has nothing
+  // to bind; the same rule the gate applies when it reads the label.
+  if (!newest || newest.event !== 'labeled' || !Number.isSafeInteger(newest.actor?.id)) return null;
+  const event = newest;
   const description = `${label} for PR ${pull.number} at event ${event.id} on this head`;
   const target = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
   await github.rest.repos.createCommitStatus({ ...context.repo, sha: pull.head.sha,

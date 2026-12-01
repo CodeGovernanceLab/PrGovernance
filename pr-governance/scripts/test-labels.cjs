@@ -264,6 +264,13 @@ test('an addition is recorded even when the pull request moved on', async () => 
   assert.equal(m.statuses.length, 1);
 });
 
+test('a removal that is newer than the addition records nothing', async () => {
+  const m = recordMock([event(), { id: 5002, event: 'unlabeled', label: { name: 'owner-approved' },
+    actor: { id: 20649888, login: 'owner' } }]);
+  assert.equal(await runner.recordLabel({ github: m.github, context: recordContext(), core: m.core }), null);
+  assert.deepEqual(m.statuses, []);
+});
+
 test('a label event without an actor cannot be recorded', async () => {
   const m = recordMock([event({ actor: {} })]);
   assert.equal(await runner.recordLabel({ github: m.github, context: recordContext(), core: m.core }), null);
