@@ -470,7 +470,7 @@ test('a verified governance action repin is not high risk in any workflow', () =
     f.snapshot.dependabotPolicy = { files: [], action_files: ['.github/workflows/ci.yml'] };
     return f;
   };
-  const governance = repin('.github/workflows/risk-gate.yml', 'Pigbibi/PrGovernance/pr-governance');
+  const governance = repin('.github/workflows/risk-gate.yml', 'CodeGovernanceLab/PrGovernance/pr-governance');
   assert.equal(evaluate(build(governance)).tier, 'R1');
   const other = repin('.github/workflows/release.yml', 'actions/checkout');
   assert.equal(evaluate(build(other)).tier, 'R2');

@@ -261,7 +261,7 @@ function actionRepinTargets(file) {
 
 // The gate itself is bumped through the same Dependabot flow it enforces, so a
 // repin of this action cannot depend on a label the gated version would deny.
-const GOVERNANCE_ACTION = /^Pigbibi\/PrGovernance(?:\/|$)/i;
+const GOVERNANCE_ACTION = /^(?:CodeGovernanceLab|Pigbibi)\/PrGovernance(?:\/|$)/i;
 
 // The files endpoint may omit large text patches. Collection can recover them
 // from an immutable compare diff; classification still requires exact counts.

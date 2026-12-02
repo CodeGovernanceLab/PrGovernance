@@ -10,7 +10,7 @@ branch protection, not this repository, enforces merges.
 | --- | --- |
 | `pr-governance/` | Canonical GitHub Action, policy schema, and caller templates. |
 | `pr-governance/actions/` | Reusable composite actions such as `scan-before-publish`. |
-| `pr-governance/templates/` | Caller workflows consumed via `Pigbibi/PrGovernance/pr-governance@<sha>`. |
+| `pr-governance/templates/` | Caller workflows consumed via `CodeGovernanceLab/PrGovernance/pr-governance@<sha>`. |
 | `local/` | Git hooks, private-repo merge gate, and `check_hygiene.py`. |
 | `.github/workflows/` | Action checks, reusable `gitleaks.yml`, and repository hygiene checks. |
 
@@ -26,10 +26,10 @@ Private repositories without protected branches run `local/` Git hooks and
 ## Consuming the canonical action
 
 Pin downstream caller workflows across `Pigbibi`, `GdeiAssistant`, and
-`QuantStrategyLab` to a reviewed commit SHA of `Pigbibi/PrGovernance`:
+`QuantStrategyLab` to a reviewed commit SHA of `CodeGovernanceLab/PrGovernance`:
 
 ```yaml
-uses: Pigbibi/PrGovernance/pr-governance@<40-char-sha>
+uses: CodeGovernanceLab/PrGovernance/pr-governance@<40-char-sha>
 ```
 
 The action always reads `.github/governance/policy.json` from the repository's
@@ -38,7 +38,7 @@ default branch so pull requests cannot weaken their own gate.
 A private repository installs hooks from a clean checkout:
 
 ```sh
-git clone https://github.com/Pigbibi/PrGovernance
+git clone https://github.com/CodeGovernanceLab/PrGovernance
 python3 PrGovernance/local/governance.py install --root <repository> \
   --source PrGovernance/local
 ```

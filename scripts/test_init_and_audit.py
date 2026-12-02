@@ -26,7 +26,7 @@ class InitRepoAndAuditTests(unittest.TestCase):
             self.assertIn("pyrightconfig.json", created)
             self.assertEqual((target / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
             wf = (target / ".github/workflows/risk-gate.yml").read_text(encoding="utf-8")
-            self.assertIn("Pigbibi/PrGovernance/pr-governance@" + "a" * 40, wf)
+            self.assertIn("CodeGovernanceLab/PrGovernance/pr-governance@" + "a" * 40, wf)
             pyright = json.loads((target / "pyrightconfig.json").read_text(encoding="utf-8"))
             self.assertEqual(pyright["include"], ["src/sampleservice"])
 
