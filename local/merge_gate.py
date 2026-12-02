@@ -80,6 +80,9 @@ REVIEWER_PROVIDERS: dict[str, tuple[str, tuple[int, ...]]] = {
     "pigbibi-ai-reviewer[bot]": ("deepseek", (0,)),
     "qsl-ai-reviewer[bot]": ("deepseek", (0,)),
     "gdei-ai-reviewer[bot]": ("deepseek", (0,)),
+    "pigbibi-opencode-reviewer[bot]": ("opencode", (0,)),
+    "qsl-opencode-reviewer[bot]": ("opencode", (0,)),
+    "gdei-opencode-reviewer[bot]": ("opencode", (0,)),
 }
 ACTION_PIN = re.compile(r"^\s*-?\s*uses\s*:")
 ACTION_TARGET = re.compile(

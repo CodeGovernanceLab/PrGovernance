@@ -1290,6 +1290,27 @@ class ClearingLabelTests(unittest.TestCase):
         self.assertIn("deepseek", latest)
         self.assertEqual(latest["deepseek"].state, "success")
 
+    def test_accepts_org_opencode_reviewer_receipts(self):
+        head = "a" * 40
+        for login in (
+            "pigbibi-opencode-reviewer[bot]",
+            "qsl-opencode-reviewer[bot]",
+            "gdei-opencode-reviewer[bot]",
+        ):
+            with self.subTest(login=login):
+                comments = [
+                    {
+                        "id": 902,
+                        "user": {"login": login},
+                        "body": '<!-- ai-review-receipt:v1 {"review":{"provider":"opencode","model":"glm-5.3","commit_sha":"%s","status":"completed","coverage":"complete","unresolved_findings":false}} -->'
+                        % head,
+                        "updated_at": "2026-12-02T07:00:00Z",
+                    }
+                ]
+                latest = gate._collect_latest_provider_receipts(comments, head, {"opencode"}, None)
+                self.assertIn("opencode", latest)
+                self.assertEqual(latest["opencode"].state, "success")
+
 
 class BlockingSeverityTests(unittest.TestCase):
     HEAD = "a" * 40
