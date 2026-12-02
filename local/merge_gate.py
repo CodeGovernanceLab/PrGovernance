@@ -51,6 +51,24 @@ RECEIPT_MARKER_OPEN = re.compile(
     r"(?=\s|-->|$|[^A-Za-z0-9_.:-])"
 )
 COMPLETE_COVERAGE = {"complete", "completed", "full", "reported_complete", "all"}
+# Lower index is more severe. `blocking_severity` names the mildest level that
+# still blocks, so P1 blocks P0/CRITICAL and P1/HIGH while P2/MEDIUM and P3/LOW
+# stay advisory (matching pr-governance/scripts/gate.cjs).
+SEVERITY_LEVELS: dict[str, int] = {
+    "P0": 0,
+    "CRITICAL": 0,
+    "P1": 1,
+    "HIGH": 1,
+    "P2": 2,
+    "MEDIUM": 2,
+    "P3": 3,
+    "LOW": 3,
+}
+BLOCKING_LEVELS: frozenset[str] = frozenset({"P0", "P1", "P2", "P3"})
+DEFAULT_BLOCKING_SEVERITY = "P1"
+BODY_BRACKET_SEVERITY_RE = re.compile(r"\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*", re.IGNORECASE)
+BODY_DOT_SEVERITY_RE = re.compile(r"· \*\*(Critical|High|Medium|Low)\*\*")
+BODY_BADGE_SEVERITY_RE = re.compile(r"badge/(P[0-3])-")
 ALL_REVIEW_PROVIDERS = {"codex", "claude", "cursor", "opencode", "deepseek"}
 REVIEWER_PROVIDERS: dict[str, tuple[str, tuple[int, ...]]] = {
     "chatgpt-codex-connector": ("codex", (0, 1, 2)),
@@ -663,8 +681,53 @@ def _extract_receipt_markers(body: str) -> list[tuple[int, str | None]]:
     return matches
 
 
+def _severity_from_body(body: str) -> int | None:
+    worst: int | None = None
+    for pattern in (BODY_BRACKET_SEVERITY_RE, BODY_DOT_SEVERITY_RE, BODY_BADGE_SEVERITY_RE):
+        for match in pattern.finditer(body):
+            level = SEVERITY_LEVELS.get(match.group(1).upper())
+            if level is not None and (worst is None or level < worst):
+                worst = level
+    return worst
+
+
+def _marker_severity(review: dict[str, Any]) -> int | None:
+    worst: int | None = None
+    raw_max = review.get("max_severity")
+    if isinstance(raw_max, str):
+        level = SEVERITY_LEVELS.get(raw_max.strip().upper())
+        if level is not None:
+            worst = level
+    findings = review.get("findings")
+    if isinstance(findings, list):
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            raw_sev = finding.get("severity")
+            if isinstance(raw_sev, str):
+                level = SEVERITY_LEVELS.get(raw_sev.strip().upper())
+                if level is not None and (worst is None or level < worst):
+                    worst = level
+    return worst
+
+
+def policy_blocking_severity(policy: dict[str, Any] | None) -> str:
+    if not isinstance(policy, dict) or policy.get("blocking_severity") is None:
+        return DEFAULT_BLOCKING_SEVERITY
+    raw = _expect_str(policy.get("blocking_severity"), non_empty=True, strip=True)
+    if raw is None or raw not in BLOCKING_LEVELS:
+        raise Refusal("Invalid blocking_severity in governance policy")
+    return raw
+
+
 def _judge_provider_receipt(
-    login_provider: str, marker_index: int, raw: str | None, head: str
+    login_provider: str,
+    marker_index: int,
+    raw: str | None,
+    head: str,
+    *,
+    body: str = "",
+    blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
 ) -> tuple[str, str, bool | None, bool]:
     if marker_index < 0:
         return (
@@ -699,8 +762,6 @@ def _judge_provider_receipt(
     if not on_head:
         return "failure", "AI review covers another commit, not this head", False, True
     unresolved = _receipt_unresolved(review)
-    if unresolved is True:
-        return "failure", "AI review still has unresolved findings on this head", True, True
     if unresolved is None:
         return "failure", "AI review findings state is not reported", True, True
     raw_coverage = review.get("coverage")
@@ -708,6 +769,13 @@ def _judge_provider_receipt(
         coverage = _expect_str(raw_coverage, strip=True)
         if coverage is None or coverage.lower() not in COMPLETE_COVERAGE:
             return "failure", "AI review coverage is incomplete", True, True
+    if unresolved is True:
+        levels = [s for s in (_marker_severity(review), _severity_from_body(body)) if s is not None]
+        severity = min(levels) if levels else None
+        threshold = SEVERITY_LEVELS.get(blocking_severity, SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY])
+        if severity is not None and severity > threshold:
+            return "success", f"{login_provider} reviewed this head with advisory findings only", True, True
+        return "failure", "AI review still has unresolved findings on this head", True, True
     return "success", f"{login_provider} reviewed this head with no unresolved findings", True, True
 
 
@@ -740,6 +808,8 @@ def _collect_latest_provider_receipts(
     head: str,
     active: set[str],
     base_changed_at: dt.datetime | None,
+    *,
+    blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
 ) -> dict[str, _ProviderReceipt]:
     # Track the latest receipt per allowed provider, preferring current-head or
     # unparseable receipts (`on_head is not False`) over delayed stale-commit
@@ -753,7 +823,8 @@ def _collect_latest_provider_receipts(
         login_provider, allowed_indices = binding
         if login_provider not in active:
             continue
-        matches = _extract_receipt_markers(comment.get("body") or "")
+        body = comment.get("body") or ""
+        matches = _extract_receipt_markers(body)
         if not matches:
             continue
         updated_at = comment.get("updated_at") or comment.get("created_at") or ""
@@ -774,7 +845,12 @@ def _collect_latest_provider_receipts(
             else:
                 marker_index, payload_raw = matches[0]
             state, note, on_head, provider_ok = _judge_provider_receipt(
-                login_provider, marker_index, payload_raw, head
+                login_provider,
+                marker_index,
+                payload_raw,
+                head,
+                body=body,
+                blocking_severity=blocking_severity,
             )
         candidate = _ProviderReceipt(
             1 if on_head is not False else 0,
@@ -826,12 +902,19 @@ def ai_review_verdict(
     head: str,
     allowed_providers: set[str] | None = None,
     base_changed_at: dt.datetime | None = None,
+    blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
 ) -> tuple[str, str]:
     active = ALL_REVIEW_PROVIDERS if allowed_providers is None else (set(allowed_providers) & ALL_REVIEW_PROVIDERS)
     if not active:
         return "pending", "No AI review providers configured"
     comments = paginate(f"/repos/{repo}/issues/{number}/comments")
-    latest_by_provider = _collect_latest_provider_receipts(comments, head, active, base_changed_at)
+    latest_by_provider = _collect_latest_provider_receipts(
+        comments,
+        head,
+        active,
+        base_changed_at,
+        blocking_severity=blocking_severity,
+    )
     if not latest_by_provider:
         return "pending", "No AI review receipt on this pull request"
     return _select_provider_verdict(latest_by_provider)
@@ -842,9 +925,15 @@ def codex_verdict(
     number: int,
     head: str,
     base_changed_at: dt.datetime | None = None,
+    blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
 ) -> tuple[str, str]:
     return ai_review_verdict(
-        repo, number, head, allowed_providers={"codex"}, base_changed_at=base_changed_at
+        repo,
+        number,
+        head,
+        allowed_providers={"codex"},
+        base_changed_at=base_changed_at,
+        blocking_severity=blocking_severity,
     )
 
 
@@ -1348,15 +1437,23 @@ def _review_verdict_for_policy(
     head: str,
     providers: set[str],
     base_changed_at: dt.datetime | None,
+    blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
 ) -> tuple[str, str]:
     if providers == {"codex"}:
-        return codex_verdict(repo, number, head, base_changed_at=base_changed_at)
+        return codex_verdict(
+            repo,
+            number,
+            head,
+            base_changed_at=base_changed_at,
+            blocking_severity=blocking_severity,
+        )
     return ai_review_verdict(
         repo,
         number,
         head,
         allowed_providers=providers,
         base_changed_at=base_changed_at,
+        blocking_severity=blocking_severity,
     )
 
 
@@ -1471,7 +1568,12 @@ def _evaluate_review_and_label(
     base_changed_at = _base_change_cutoff(timeline) if timeline is not None else None
     if needs_review:
         codex_state, codex_note = _review_verdict_for_policy(
-            repo, number, head, providers, base_changed_at
+            repo,
+            number,
+            head,
+            providers,
+            base_changed_at,
+            blocking_severity=policy_blocking_severity(policy),
         )
     else:
         codex_state, codex_note = "skipped", "Not required for this change"
@@ -1622,7 +1724,12 @@ def _revalidate_with_policy(
         if expected_providers is not None and sorted(providers) != sorted(expected_providers):
             raise Refusal("AI review providers changed since the verdict; re-run the gate")
         state, note = _review_verdict_for_policy(
-            repo, verdict["pr"], verdict["head_sha"], providers, base_changed_at
+            repo,
+            verdict["pr"],
+            verdict["head_sha"],
+            providers,
+            base_changed_at,
+            blocking_severity=policy_blocking_severity(policy),
         )
         if state != "success":
             raise Refusal(f"AI review is no longer valid: {note}; re-run the gate")
