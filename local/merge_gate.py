@@ -670,6 +670,12 @@ def _receipt_unresolved(review: dict[str, Any]) -> bool | None:
     return has_flag if has_flag is not None else count_flag
 
 
+def _receipt_unresolved_count(review: dict[str, Any]) -> int | None:
+    if "unresolved_findings" not in review:
+        return None
+    return _expect_nonneg_int(review.get("unresolved_findings"))
+
+
 def _extract_receipt_markers(body: str) -> list[tuple[int, str | None]]:
     """Detect recognized receipt marker prefixes separately from closed HTML payloads."""
     matches: list[tuple[int, str | None]] = []
@@ -684,28 +690,47 @@ def _extract_receipt_markers(body: str) -> list[tuple[int, str | None]]:
     return matches
 
 
-def _severity_from_body(body: str) -> int | None:
+def _severity_from_body(body: str) -> tuple[int | None, int, bool]:
+    """Return (worst_level, matched_count, has_unclassified_bullet)."""
     worst: int | None = None
+    count = 0
     for pattern in (BODY_BRACKET_SEVERITY_RE, BODY_DOT_SEVERITY_RE, BODY_BADGE_SEVERITY_RE):
         for match in pattern.finditer(body):
             level = SEVERITY_LEVELS.get(match.group(1).upper())
-            if level is not None and (worst is None or level < worst):
-                worst = level
-    return worst
+            if level is not None:
+                count += 1
+                if worst is None or level < worst:
+                    worst = level
+    unclassified_bullet = False
+    for line in body.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(("- ", "* ")):
+            if not any(
+                p.search(stripped)
+                for p in (BODY_BRACKET_SEVERITY_RE, BODY_DOT_SEVERITY_RE, BODY_BADGE_SEVERITY_RE)
+            ):
+                unclassified_bullet = True
+                break
+    return worst, count, unclassified_bullet
 
 
-def _marker_severity(review: dict[str, Any]) -> tuple[int | None, bool]:
-    """Return (worst_level, has_unclassified_finding)."""
+def _marker_severity(review: dict[str, Any]) -> tuple[int | None, bool, bool, bool, int]:
+    """Return (worst_level, has_unclassified, has_max_severity, has_findings_list, findings_count)."""
     worst: int | None = None
     unclassified = False
+    has_max_severity = False
+    has_findings_list = False
+    findings_count = 0
     if "max_severity" in review and review.get("max_severity") is not None:
         raw_max = review.get("max_severity")
         level = SEVERITY_LEVELS.get(raw_max.strip().upper()) if isinstance(raw_max, str) else None
         if level is None:
             unclassified = True
         else:
+            has_max_severity = True
             worst = level
     if "findings" in review and review.get("findings") is not None:
+        has_findings_list = True
         findings = review.get("findings")
         if not isinstance(findings, list):
             unclassified = True
@@ -715,9 +740,11 @@ def _marker_severity(review: dict[str, Any]) -> tuple[int | None, bool]:
                 level = SEVERITY_LEVELS.get(raw_sev.strip().upper()) if isinstance(raw_sev, str) else None
                 if level is None:
                     unclassified = True
-                elif worst is None or level < worst:
-                    worst = level
-    return worst, unclassified
+                else:
+                    findings_count += 1
+                    if worst is None or level < worst:
+                        worst = level
+    return worst, unclassified, has_max_severity, has_findings_list, findings_count
 
 
 def policy_blocking_severity(policy: dict[str, Any] | None) -> str:
@@ -779,10 +806,30 @@ def _judge_provider_receipt(
         if coverage is None or coverage.lower() not in COMPLETE_COVERAGE:
             return "failure", "AI review coverage is incomplete", True, True
     if unresolved is True:
-        marker_level, marker_unclassified = _marker_severity(review)
+        (
+            marker_level,
+            marker_unclassified,
+            has_max_severity,
+            has_findings_list,
+            findings_count,
+        ) = _marker_severity(review)
         if marker_unclassified:
             return "failure", "AI review still has unresolved findings on this head", True, True
-        levels = [s for s in (marker_level, _severity_from_body(body)) if s is not None]
+        body_level, body_count, body_unclassified_bullet = _severity_from_body(body)
+        expected_count = _receipt_unresolved_count(review)
+        structured_complete = has_max_severity or (
+            findings_count > 0 and (expected_count is None or findings_count >= expected_count)
+        )
+        body_complete = (
+            not has_max_severity
+            and not has_findings_list
+            and not body_unclassified_bullet
+            and body_count > 0
+            and (expected_count is None or (expected_count > 0 and body_count >= expected_count))
+        )
+        if not (structured_complete or body_complete):
+            return "failure", "AI review still has unresolved findings on this head", True, True
+        levels = [s for s in (marker_level, body_level) if s is not None]
         severity = min(levels) if levels else None
         threshold = SEVERITY_LEVELS.get(blocking_severity, SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY])
         if severity is not None and severity > threshold:

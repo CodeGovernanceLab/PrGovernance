@@ -1375,6 +1375,45 @@ class BlockingSeverityTests(unittest.TestCase):
             state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
         self.assertEqual(state, "failure")
 
+    def test_numeric_unresolved_findings_requires_complete_severity_coverage(self):
+        # 2 unresolved findings, only 1 labeled in body -> must fail closed.
+        partial_body = self._deepseek_comment(
+            review_overrides={"unresolved_findings": 2},
+            body_suffix="- **[LOW]** `a.py`: minor",
+        )
+        with mock.patch.object(gate, "paginate", return_value=[partial_body]):
+            state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
+        self.assertEqual(state, "failure")
+
+        # 2 unresolved findings, only 1 in structured findings list -> must fail closed.
+        partial_list = self._deepseek_comment(
+            review_overrides={
+                "unresolved_findings": 2,
+                "findings": [{"severity": "P2"}],
+            },
+            body_suffix="- **[MEDIUM]** `a.py`: nit\n- **[LOW]** `b.py`: minor",
+        )
+        with mock.patch.object(gate, "paginate", return_value=[partial_list]):
+            state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
+        self.assertEqual(state, "failure")
+
+        # 2 unresolved findings, both labeled in body -> advisory success.
+        complete_body = self._deepseek_comment(
+            review_overrides={"unresolved_findings": 2},
+            body_suffix="- **[MEDIUM]** `a.py`: nit\n- **[LOW]** `b.py`: minor",
+        )
+        with mock.patch.object(gate, "paginate", return_value=[complete_body]):
+            state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
+        self.assertEqual(state, "success")
+
+        # Boolean unresolved_findings with an unlabeled bullet -> must fail closed.
+        unlabeled_bullet = self._deepseek_comment(
+            body_suffix="- **[LOW]** `a.py`: minor\n- `b.py`: unlabeled issue",
+        )
+        with mock.patch.object(gate, "paginate", return_value=[unlabeled_bullet]):
+            state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
+        self.assertEqual(state, "failure")
+
     def test_partial_coverage_stays_blocking_even_with_mild_finding(self):
         comment = self._deepseek_comment(
             review_overrides={"coverage": "partial"},
