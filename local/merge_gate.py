@@ -691,24 +691,30 @@ def _severity_from_body(body: str) -> int | None:
     return worst
 
 
-def _marker_severity(review: dict[str, Any]) -> int | None:
+def _marker_severity(review: dict[str, Any]) -> tuple[int | None, bool]:
+    """Return (worst_level, has_unclassified_finding)."""
     worst: int | None = None
-    raw_max = review.get("max_severity")
-    if isinstance(raw_max, str):
-        level = SEVERITY_LEVELS.get(raw_max.strip().upper())
-        if level is not None:
+    unclassified = False
+    if "max_severity" in review and review.get("max_severity") is not None:
+        raw_max = review.get("max_severity")
+        level = SEVERITY_LEVELS.get(raw_max.strip().upper()) if isinstance(raw_max, str) else None
+        if level is None:
+            unclassified = True
+        else:
             worst = level
-    findings = review.get("findings")
-    if isinstance(findings, list):
-        for finding in findings:
-            if not isinstance(finding, dict):
-                continue
-            raw_sev = finding.get("severity")
-            if isinstance(raw_sev, str):
-                level = SEVERITY_LEVELS.get(raw_sev.strip().upper())
-                if level is not None and (worst is None or level < worst):
+    if "findings" in review and review.get("findings") is not None:
+        findings = review.get("findings")
+        if not isinstance(findings, list):
+            unclassified = True
+        else:
+            for finding in findings:
+                raw_sev = finding.get("severity") if isinstance(finding, dict) else None
+                level = SEVERITY_LEVELS.get(raw_sev.strip().upper()) if isinstance(raw_sev, str) else None
+                if level is None:
+                    unclassified = True
+                elif worst is None or level < worst:
                     worst = level
-    return worst
+    return worst, unclassified
 
 
 def policy_blocking_severity(policy: dict[str, Any] | None) -> str:
@@ -770,7 +776,10 @@ def _judge_provider_receipt(
         if coverage is None or coverage.lower() not in COMPLETE_COVERAGE:
             return "failure", "AI review coverage is incomplete", True, True
     if unresolved is True:
-        levels = [s for s in (_marker_severity(review), _severity_from_body(body)) if s is not None]
+        marker_level, marker_unclassified = _marker_severity(review)
+        if marker_unclassified:
+            return "failure", "AI review still has unresolved findings on this head", True, True
+        levels = [s for s in (marker_level, _severity_from_body(body)) if s is not None]
         severity = min(levels) if levels else None
         threshold = SEVERITY_LEVELS.get(blocking_severity, SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY])
         if severity is not None and severity > threshold:

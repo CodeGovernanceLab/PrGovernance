@@ -1342,6 +1342,18 @@ class BlockingSeverityTests(unittest.TestCase):
             state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
         self.assertEqual(state, "failure")
 
+    def test_unclassified_finding_in_mixed_list_stays_blocking(self):
+        comment = self._deepseek_comment(
+            review_overrides={
+                "unresolved_findings": 2,
+                "findings": [{"severity": "P3"}, {"title": "unclassified issue"}],
+            },
+            body_suffix="- **[LOW]** `a.py`: minor",
+        )
+        with mock.patch.object(gate, "paginate", return_value=[comment]):
+            state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
+        self.assertEqual(state, "failure")
+
     def test_partial_coverage_stays_blocking_even_with_mild_finding(self):
         comment = self._deepseek_comment(
             review_overrides={"coverage": "partial"},
