@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const ACTION = 'Pigbibi/PrGovernance';
+const ACTION = 'CodeGovernanceLab/PrGovernance';
 const SHA = /^[a-f0-9]{40}$/;
 
 // Any ref counts: a repository pinned to a tag or a branch is still wrong, and

@@ -44,7 +44,7 @@ Install from a trusted checkout of this repository, not from the branch being
 reviewed:
 
 ```sh
-git clone https://github.com/Pigbibi/PrGovernance
+git clone https://github.com/CodeGovernanceLab/PrGovernance
 python3 PrGovernance/local/governance.py install --root <repository> \
   --source PrGovernance/local
 ```

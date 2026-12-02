@@ -3,11 +3,11 @@
 ## Reporting a Vulnerability
 
 Do not open a public issue or pull request for security vulnerabilities in
-`Pigbibi/PrGovernance`, its reusable GitHub Action, or its local hook track.
+`CodeGovernanceLab/PrGovernance`, its reusable GitHub Action, or its local hook track.
 
 Use GitHub Private Vulnerability Reporting for this repository:
 
-- Open the **Security** tab on `Pigbibi/PrGovernance`.
+- Open the **Security** tab on `CodeGovernanceLab/PrGovernance`.
 - Select **Advisories** -> **Report a vulnerability**.
 
 Include the affected path, reproduction steps, and the security impact (such as

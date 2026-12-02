@@ -123,9 +123,9 @@ def _importlinter_ini(pkg_name: str) -> str:
 def _pinned_workflow(template_text: str, sha: str) -> str:
     return (
         template_text
-        .replace("__GOVERNANCE_REPO__", "Pigbibi/PrGovernance")
+        .replace("__GOVERNANCE_REPO__", "CodeGovernanceLab/PrGovernance")
         .replace("__GOVERNANCE_SHA__", sha)
-        .replace("Pigbibi/PrGovernance/pr-governance@v1", f"Pigbibi/PrGovernance/pr-governance@{sha}")
+        .replace("CodeGovernanceLab/PrGovernance/pr-governance@v1", f"CodeGovernanceLab/PrGovernance/pr-governance@{sha}")
     )
 
 

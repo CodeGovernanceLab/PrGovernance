@@ -11,18 +11,18 @@ test('every reference to the action is found, not only full SHAs', async () => {
   const { pinnedRefs } = await load();
   const body = [
     'steps:',
-    '  - uses: Pigbibi/PrGovernance/pr-governance@' + 'a'.repeat(40),
-    '  - uses: Pigbibi/PrGovernance/pr-governance@v3',
-    '  - uses: Pigbibi/PrGovernance/.github/workflows/gitleaks.yml@main',
+    '  - uses: CodeGovernanceLab/PrGovernance/pr-governance@' + 'a'.repeat(40),
+    '  - uses: CodeGovernanceLab/PrGovernance/pr-governance@v3',
+    '  - uses: CodeGovernanceLab/PrGovernance/.github/workflows/gitleaks.yml@main',
     '  - uses: actions/checkout@v4',
   ].join('\n');
   assert.deepEqual(pinnedRefs(body), ['a'.repeat(40), 'v3', 'main']);
 });
 
-test('the manifest lists repositories from all three organizations', () => {
+test('the manifest lists repositories from all four organizations', () => {
   const manifest = require('./repos.json');
   const orgs = new Set(manifest.repositories.map(entry => entry.split('/')[0]));
-  assert.deepEqual([...orgs].sort(), ['GdeiAssistant', 'Pigbibi', 'QuantStrategyLab']);
+  assert.deepEqual([...orgs].sort(), ['CodeGovernanceLab', 'GdeiAssistant', 'Pigbibi', 'QuantStrategyLab']);
   for (const entry of manifest.repositories) {
     assert.match(entry, /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/);
   }

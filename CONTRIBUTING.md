@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing to `Pigbibi/PrGovernance`.
+Thanks for contributing to `CodeGovernanceLab/PrGovernance`.
 
 ## Workflow
 

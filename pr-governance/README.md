@@ -50,7 +50,7 @@ exemptions keep routine maintenance moving. An update confined to the manifests
 the repository lists in `.github/scripts/dependabot-policy.json` under `files`
 is R1.
 
-A repin of `Pigbibi/PrGovernance` itself is R1 in any workflow: the gate cannot
+A repin of `CodeGovernanceLab/PrGovernance` itself is R1 in any workflow: the gate cannot
 be upgraded through a label the gated version refuses to grant. Everything else
 a dependency bot touches keeps its normal tier, and both exemptions still need
 the reviewer receipt.
@@ -108,8 +108,8 @@ organization community-health files.
 2. Copy `templates/risk-gate.yml`, `templates/codex-nudge.yml`,
    `templates/gitleaks.yml` and `templates/weekly-secret-scan.yml` into
    `.github/workflows/`, replacing `__GOVERNANCE_REPO__` with
-   `Pigbibi/PrGovernance` and `__GOVERNANCE_SHA__` with the full 40-character
-   commit SHA from `Pigbibi/PrGovernance` `main`. Keep `codex-nudge.yml`'s
+   `CodeGovernanceLab/PrGovernance` and `__GOVERNANCE_SHA__` with the full 40-character
+   commit SHA from `CodeGovernanceLab/PrGovernance` `main`. Keep `codex-nudge.yml`'s
    `pull-requests: write` and `issues: write`: posting the review request
    comment on a pull request needs both. Copy `templates/pr-review-signal.yml`
    unchanged as well: review events on fork and Dependabot pull requests get a
@@ -129,7 +129,7 @@ reviewer follows the same rule through the `RISK_GATE_REVIEWER_*` variables.
 ## Trust model
 
 - Workflows never check out or execute pull request code.
-- The action is pinned to a full commit SHA of `Pigbibi/PrGovernance`, not
+- The action is pinned to a full commit SHA of `CodeGovernanceLab/PrGovernance`, not
   selected by the pull request under review. Update downstream SHA pins after
   changes merge to `main`.
 - The policy is read from the default branch head, so a pull request cannot
@@ -175,7 +175,7 @@ action: the consumer must first adopt the reviewed fixed action revision.
 
 ## Changing the shared action
 
-Open a pull request against `main` in `Pigbibi/PrGovernance`. All CI tests must
+Open a pull request against `main` in `CodeGovernanceLab/PrGovernance`. All CI tests must
 pass before merging. Merging updates the canonical action; downstream
 repositories adopt changes explicitly by bumping their pinned SHA.
 

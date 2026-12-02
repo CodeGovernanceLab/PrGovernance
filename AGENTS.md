@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Rules for AI assistants and maintainers working in `Pigbibi/PrGovernance`.
+Rules for AI assistants and maintainers working in `CodeGovernanceLab/PrGovernance`.
 
 ## What this repository is
 
-`Pigbibi/PrGovernance` is the single canonical PR and repository governance hub
+`CodeGovernanceLab/PrGovernance` is the single canonical PR and repository governance hub
 shared across `Pigbibi`, `GdeiAssistant`, and `QuantStrategyLab`.
 
 ## Stack

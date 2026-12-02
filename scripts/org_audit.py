@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-PIN_RE = re.compile(r"Pigbibi/PrGovernance/pr-governance@([0-9a-f]{40})")
+PIN_RE = re.compile(r"CodeGovernanceLab/PrGovernance/pr-governance@([0-9a-f]{40})")
 
 
 @dataclass(frozen=True)
@@ -296,7 +296,7 @@ def run_local_tool_audit(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Weekly centralized governance drift audit.")
-    parser.add_argument("--owners", nargs="+", default=["Pigbibi", "GdeiAssistant", "QuantStrategyLab"])
+    parser.add_argument("--owners", nargs="+", default=["CodeGovernanceLab", "Pigbibi", "GdeiAssistant", "QuantStrategyLab"])
     parser.add_argument("--canonical-sha", required=True)
     parser.add_argument("--private-dir", type=Path, default=None, help="Optional directory of local private repo checkouts")
     parser.add_argument("--run-tools", action="store_true", help="Run installed local static tools (jscpd/vulture/knip) on --private-dir repos")
