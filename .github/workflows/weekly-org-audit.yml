@@ -24,5 +24,5 @@ jobs:
           GH_TOKEN: ${{ secrets.ORG_AUDIT_TOKEN || github.token }}
         run: |
           python3 scripts/org_audit.py \
-            --owners Pigbibi GdeiAssistant QuantStrategyLab \
-            --canonical-sha "${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY" || true
+            --owners Pigbibi GdeiAssistant QuantStrategyLab CodeGovernanceLab \
+            --canonical-sha "${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"
