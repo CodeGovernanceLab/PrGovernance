@@ -1,0 +1,80 @@
+name: Reusable Hygiene and File Size Ratchet
+
+on:
+  workflow_call:
+    inputs:
+      max_lines:
+        description: Maximum allowed lines for new code files and ratchet ceiling for existing oversized files
+        type: number
+        required: false
+        default: 600
+      run_actionlint:
+        description: Validate .github/workflows with pinned actionlint
+        type: boolean
+        required: false
+        default: true
+      run_file_size_ratchet:
+        description: Enforce file size ratchet on pull requests
+        type: boolean
+        required: false
+        default: true
+
+permissions: {}
+
+jobs:
+  hygiene-and-ratchet:
+    name: Hygiene and Ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch PrGovernance scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CodeGovernanceLab/PrGovernance
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Stage ratchet helper outside workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pr-governance-scripts"
+          cp pr-governance/scripts/file_size_ratchet.py "$RUNNER_TEMP/pr-governance-scripts/file_size_ratchet.py"
+
+      - name: Checkout target repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate workflow syntax with actionlint
+        if: ${{ inputs.run_actionlint }}
+        run: |
+          set -euo pipefail
+          if [[ ! -d .github/workflows ]]; then
+            echo "No .github/workflows directory; skipping actionlint."
+            exit 0
+          fi
+          tool_dir="$RUNNER_TEMP/actionlint"
+          mkdir -p "$tool_dir"
+          curl --fail --silent --show-error --location --max-time 60 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            -o "$tool_dir/actionlint.tar.gz"
+          printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$tool_dir/actionlint.tar.gz" | sha256sum --check --status
+          tar -xzf "$tool_dir/actionlint.tar.gz" -C "$tool_dir" actionlint
+          "$tool_dir/actionlint" -color
+
+      - name: Run file size ratchet on pull request diff
+        if: ${{ inputs.run_file_size_ratchet && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MAX_LINES: ${{ inputs.max_lines }}
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/pr-governance-scripts/file_size_ratchet.py" \
+            --base-ref "$BASE_SHA" \
+            --head-ref "$HEAD_SHA" \
+            --max-lines "$MAX_LINES"
