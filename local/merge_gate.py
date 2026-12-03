@@ -1047,12 +1047,23 @@ def _valid_verdict_signers(policy: dict[str, Any] | None) -> set[str]:
     return signers
 
 
+def _authenticated_caller() -> Any:
+    """Return the caller object; GitHub App tokens cannot read /user, so use GraphQL viewer."""
+    try:
+        return request("GET", "/user")
+    except ApiError as exc:
+        if exc.status != 403:
+            raise
+    data = _expect_dict(request("POST", "/graphql", body={"query": "query { viewer { login } }"})) or {}
+    return (_expect_dict(data.get("data")) or {}).get("viewer")
+
+
 def _require_verdict_signer(policy: dict[str, Any] | None) -> str:
     signers = _valid_verdict_signers(policy)
     if not signers:
         raise Refusal("Policy configures no valid verdict signer; refusing merge")
     try:
-        caller = request("GET", "/user")
+        caller = _authenticated_caller()
     except ApiError as exc:
         raise Refusal(
             f"Cannot verify authenticated GitHub caller ({diagnostic(exc)}); refusing merge"

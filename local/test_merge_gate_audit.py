@@ -1657,6 +1657,39 @@ class MergeSignerTests(unittest.TestCase):
             self.assertIn("not an audit-accepted verdict signer", err.getvalue())
             self.assertFalse(any(m == "PUT" and p.endswith("/merge") for m, p in cli_calls))
 
+    def test_verdict_signer_uses_graphql_viewer_for_app_tokens(self):
+        policy = {"owner_login": "owner", "verdict_signers": ["agent-app[bot]"]}
+        for label, viewer, accepted in (
+            ("listed_app", {"login": "agent-app[bot]"}, True),
+            ("unlisted_app", {"login": "other-app[bot]"}, False),
+            ("no_viewer", None, False),
+        ):
+            with self.subTest(case=label):
+                calls = []
+
+                def fake_request(method, path, body=None, params=None, allow=()):
+                    calls.append((method, path))
+                    if path == "/user":
+                        raise gate.ApiError(403, "Resource not accessible by integration")
+                    if path == "/graphql":
+                        return {"data": {"viewer": viewer}}
+                    raise AssertionError(f"unexpected {method} {path}")
+
+                with mock.patch.object(gate, "request", side_effect=fake_request):
+                    if accepted:
+                        self.assertEqual(gate._require_verdict_signer(policy), "agent-app[bot]")
+                    else:
+                        with self.assertRaises(gate.Refusal):
+                            gate._require_verdict_signer(policy)
+                self.assertIn(("POST", "/graphql"), calls)
+
+        def server_error(method, path, body=None, params=None, allow=()):
+            raise gate.ApiError(500, "boom")
+
+        with mock.patch.object(gate, "request", side_effect=server_error):
+            with self.assertRaises(gate.Refusal):
+                gate._require_verdict_signer(policy)
+
     def test_merge_and_audit_share_verdict_signers_policy(self):
         policy = {
             "owner_login": "owner",
