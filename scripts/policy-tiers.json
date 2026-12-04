@@ -2,15 +2,18 @@
   "tiers": {
     "strict": {
       "blocking_severity": "P2",
-      "block_unresolved_threads": true
+      "block_unresolved_threads": true,
+      "require_clearing_label_on_r2": true
     },
     "standard": {
       "blocking_severity": "P1",
-      "block_unresolved_threads": false
+      "block_unresolved_threads": false,
+      "require_clearing_label_on_r2": true
     },
     "relaxed": {
       "blocking_severity": "P0",
-      "block_unresolved_threads": false
+      "block_unresolved_threads": false,
+      "require_clearing_label_on_r2": false
     }
   },
   "repositories": {
