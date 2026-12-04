@@ -155,7 +155,7 @@ def scaffold_repo(
 
     if visibility == "public":
         tpl_dir = gov_root / "pr-governance/templates"
-        for tpl_name in ("gitleaks.yml", "risk-gate.yml", "pr-review-signal.yml", "codex-nudge.yml"):
+        for tpl_name in ("gitleaks.yml", "risk-gate.yml", "pr-review-signal.yml"):
             src = tpl_dir / tpl_name
             if src.exists():
                 dst = target_dir / ".github/workflows" / tpl_name

@@ -105,13 +105,12 @@ organization community-health files.
    `RISK_GATE_REVIEWER_LOGIN` instead; or set organization variable
    `GOVERNANCE_REVIEWERS_JSON` to the full ordered chain (see
    `reviewers.example.json`). A partial set fails closed.
-2. Copy `templates/risk-gate.yml`, `templates/codex-nudge.yml`,
+2. Copy `templates/risk-gate.yml`,
    `templates/gitleaks.yml` and `templates/weekly-secret-scan.yml` into
    `.github/workflows/`, replacing `__GOVERNANCE_REPO__` with
    `CodeGovernanceLab/PrGovernance` and `__GOVERNANCE_SHA__` with the full 40-character
-   commit SHA from `CodeGovernanceLab/PrGovernance` `main`. Keep `codex-nudge.yml`'s
-   `pull-requests: write` and `issues: write`: posting the review request
-   comment on a pull request needs both. Copy `templates/pr-review-signal.yml`
+   commit SHA from `CodeGovernanceLab/PrGovernance` `main`. `templates/codex-nudge.yml` is only for
+   subscription reviewers (Codex, Claude) and is not installed by default. Copy `templates/pr-review-signal.yml`
    unchanged as well: review events on fork and Dependabot pull requests get a
    read-only token, so the gate is started by that workflow's completion instead.
 3. Add the required contexts to branch protection on the default branch:
