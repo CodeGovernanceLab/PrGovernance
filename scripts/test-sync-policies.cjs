@@ -54,3 +54,21 @@ test('the manifest gives every repository a documented tier', () => {
   }
   assert.ok(Object.keys(manifest.repositories).length >= 40);
 });
+
+test('extractRiskGatePin and isPinAtLeast guard against outdated PrGovernance pins', async () => {
+  const { extractRiskGatePin, isPinAtLeast, MIN_POLICY_PIN_SHA } = await load();
+  assert.equal(
+    extractRiskGatePin(`uses: CodeGovernanceLab/PrGovernance/pr-governance@${MIN_POLICY_PIN_SHA} # v1`),
+    MIN_POLICY_PIN_SHA,
+  );
+  assert.equal(extractRiskGatePin('uses: actions/checkout@abc'), null);
+
+  const otherSha = 'c'.repeat(40);
+  assert.equal(isPinAtLeast(MIN_POLICY_PIN_SHA, MIN_POLICY_PIN_SHA, 'behind'), true);
+  assert.equal(isPinAtLeast(otherSha, MIN_POLICY_PIN_SHA, 'identical'), true);
+  assert.equal(isPinAtLeast(otherSha, MIN_POLICY_PIN_SHA, 'ahead'), true);
+  assert.equal(isPinAtLeast(otherSha, MIN_POLICY_PIN_SHA, 'behind'), false);
+  assert.equal(isPinAtLeast(otherSha, MIN_POLICY_PIN_SHA, 'diverged'), false);
+  assert.equal(isPinAtLeast('v1', MIN_POLICY_PIN_SHA, 'ahead'), false);
+  assert.equal(isPinAtLeast(null, MIN_POLICY_PIN_SHA, ''), false);
+});
