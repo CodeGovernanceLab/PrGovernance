@@ -184,6 +184,10 @@
     "block_unresolved_threads": {
       "type": "boolean",
       "description": "Whether an unresolved reviewer thread blocks. A repository that records findings in the receipt can set this to false."
+    },
+    "require_clearing_label_on_r2": {
+      "type": "boolean",
+      "description": "Whether R2 changes require an owner-approved or agent-approved clearing label. Set to false on relaxed repositories to allow AI-reviewed R2 merges without manual labels. Defaults to true."
     }
   }
 }

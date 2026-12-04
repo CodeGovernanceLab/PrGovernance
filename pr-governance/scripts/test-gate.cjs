@@ -59,7 +59,8 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
   const validated = ['version', 'mode', 'r0_paths', 'r2_paths',
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
   assert.deepEqual(declared, [...validated, 'owner', 'reviewer', 'reviewers', 'review_routing',
-    'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads'].sort());
+    'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
+    'require_clearing_label_on_r2'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
   assert.deepEqual(schema.properties.reviewer.required.sort(), ['app_id', 'login', 'provider', 'user_id']);
@@ -631,4 +632,49 @@ test('adding test-skip directives in test files escalates to R2', () => {
     },
   ];
   assert.equal(gate.classify(f.files, 1, f.policy).tier, 'R1');
+});
+
+test('env template files classify as R1 while real .env files classify as R2', () => {
+  const f = fixture();
+  for (const name of ['.env.example', '.env.sample', '.env.template', 'sub/.env.example']) {
+    assert.equal(gate.pathTier(name, f.policy), 'R1', `${name} should stay R1`);
+  }
+  for (const name of ['.env', '.env.local', '.env.production', '.env.example.local', 'sub/.env.prod']) {
+    assert.equal(gate.pathTier(name, f.policy), 'R2', `${name} should be R2`);
+  }
+});
+
+test('require_clearing_label_on_r2: false allows AI-reviewed R2 PR without label while failing if AI review fails', () => {
+  const f = fixture();
+  f.policy.require_clearing_label_on_r2 = false;
+  f.files = [
+    { filename: 'src/auth/helper.py', status: 'modified', sha: 'a'.repeat(40), additions: 1, deletions: 0, patch: '+x = 1' },
+  ];
+  f.snapshot.files = f.files;
+  f.snapshot.pr.changed_files = 1;
+  receiptMarker(f);
+  const passed = evaluate(f);
+  const gateStatus = passed.statuses.find(s => s.context === 'risk-gate');
+  assert.equal(gateStatus.state, 'success');
+  assert.equal(gateStatus.description, 'R2: review verified');
+
+  // If AI review is missing/failing, require_clearing_label_on_r2: false still blocks.
+  const noReview = fixture();
+  noReview.policy.require_clearing_label_on_r2 = false;
+  noReview.files = f.files;
+  noReview.snapshot.files = f.files;
+  noReview.snapshot.pr.changed_files = 1;
+  noReview.snapshot.comments = [];
+  const blocked = evaluate(noReview);
+  assert.equal(blocked.statuses.find(s => s.context === 'risk-gate').state, 'pending');
+
+  // Explicit true still requires clearing label.
+  const strict = fixture();
+  strict.policy.require_clearing_label_on_r2 = true;
+  strict.files = f.files;
+  strict.snapshot.files = f.files;
+  strict.snapshot.pr.changed_files = 1;
+  receiptMarker(strict);
+  const strictBlocked = evaluate(strict);
+  assert.equal(strictBlocked.statuses.find(s => s.context === 'risk-gate').state, 'failure');
 });

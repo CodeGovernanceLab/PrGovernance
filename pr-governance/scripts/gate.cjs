@@ -11,7 +11,8 @@ const MODES = ['enforce', 'local', 'report-only'];
 const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
 const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewer', 'reviewers', 'review_routing',
-  'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads'];
+  'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
+  'require_clearing_label_on_r2'];
 // A policy file may leave the reviewer identity to protected configuration, so
 // a missing reviewer names every accepted source instead of surfacing as a
 // generic field error. The three legacy variables remain a valid explicit
@@ -258,6 +259,9 @@ function validatePolicy(policy) {
   if (policy.block_unresolved_threads !== undefined) {
     assert(typeof policy.block_unresolved_threads === 'boolean', 'Invalid block_unresolved_threads');
   }
+  if (policy.require_clearing_label_on_r2 !== undefined) {
+    assert(typeof policy.require_clearing_label_on_r2 === 'boolean', 'Invalid require_clearing_label_on_r2');
+  }
   if (policy.max_r1_diff_lines !== undefined) {
     assert(Number.isSafeInteger(policy.max_r1_diff_lines) && policy.max_r1_diff_lines >= 50
       && policy.max_r1_diff_lines <= 5000, 'Invalid max_r1_diff_lines');
@@ -301,7 +305,7 @@ function pathTier(path, policy) {
   // a credential is not low risk.
   if (lowered.startsWith('.github/')
     || /(^|\/)(agents|claude)\.md$/.test(lowered)
-    || /(^|\/)(codeowners|\.coderabbit\.ya?ml|\.env(?:[._-].*)?)$/.test(lowered)
+    || /(^|\/)(codeowners|\.coderabbit\.ya?ml|\.env(?:[._-](?!(?:example|sample|template)$).*)?)$/.test(lowered)
     || PROTECTED_TOKEN.test(lowered)
     || MANIFEST.test(lowered)
     || GOVERNANCE_SCRIPT.test(lowered)
@@ -725,7 +729,8 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   }
   const blocking = policy.block_unresolved_threads === false ? [] : threads.map(id => `thread:${id}`);
   if (review.reason === 'review_findings') blocking.push('marker:unresolved_findings');
-  const tierOK = risk.tier !== 'R2' || labels.applied !== null;
+  const needsClearingLabel = risk.tier === 'R2' && policy.require_clearing_label_on_r2 !== false;
+  const tierOK = !needsClearingLabel || labels.applied !== null;
   const allowed = review.state === 'success' && tierOK && template.ok;
   let reason;
   if (review.state === 'failure') reason = review.reason;
