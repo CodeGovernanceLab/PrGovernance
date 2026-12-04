@@ -604,3 +604,31 @@ test('new non-test source file over max_r1_diff_lines escalates to R2', () => {
   assert.equal(risk.tier, 'R2');
   assert.equal(risk.newMonolith, true);
 });
+
+test('adding test-skip directives in test files escalates to R2', () => {
+  const f = fixture();
+  f.files = [
+    {
+      filename: 'tests/test_math.py',
+      status: 'modified',
+      sha: 'a'.repeat(40),
+      additions: 1,
+      deletions: 0,
+      patch: '@@ -1,2 +1,3 @@\n+@pytest.mark.skip(reason="flaky")\n def test_add():\n     assert True',
+    },
+  ];
+  assert.equal(gate.classify(f.files, 1, f.policy).tier, 'R2');
+
+  // Removing a skip directive stays R1.
+  f.files = [
+    {
+      filename: 'tests/test_math.py',
+      status: 'modified',
+      sha: 'b'.repeat(40),
+      additions: 0,
+      deletions: 1,
+      patch: '@@ -1,3 +1,2 @@\n-@pytest.mark.skip(reason="flaky")\n def test_add():\n     assert True',
+    },
+  ];
+  assert.equal(gate.classify(f.files, 1, f.policy).tier, 'R1');
+});

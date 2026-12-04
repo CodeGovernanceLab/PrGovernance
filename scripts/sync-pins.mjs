@@ -28,6 +28,13 @@ export function replacementRefs(content, sha) {
   return pinnedRefs(content).filter(ref => ref !== sha);
 }
 
+export function findConflictingGovernancePr(openPulls, targetBranch) {
+  return (Array.isArray(openPulls) ? openPulls : []).find(pr => {
+    const ref = String(pr?.head?.ref || '');
+    return ref && ref !== targetBranch && /^chore\/retire-/.test(ref);
+  }) || null;
+}
+
 const gh = (...argv) => execFileSync('gh', argv, { encoding: 'utf8' });
 
 function api(path, ...rest) {
@@ -121,6 +128,7 @@ function main(argv) {
     return 2;
   }
   const dryRun = flag('--dry-run');
+  const force = flag('--force');
   const onlyOrg = value('--org');
   const short = sha.slice(0, 8);
 
@@ -136,6 +144,7 @@ function main(argv) {
 
   let opened = 0;
   let skipped = 0;
+  let deferred = 0;
   let failed = 0;
 
   for (const repo of repositories) {
@@ -148,6 +157,21 @@ function main(argv) {
       continue;
     }
     const branch = `chore/pin-prgovernance-${short}`;
+    if (!force) {
+      try {
+        const conflict = findConflictingGovernancePr(
+          retry(() => api(`repos/${repo}/pulls?state=open&per_page=100`)),
+          branch,
+        );
+        if (conflict) {
+          console.log(`${repo}: deferred (open governance PR #${conflict.number} on ${conflict.head.ref})`);
+          deferred += 1;
+          continue;
+        }
+      } catch {
+        // Proceed if open PR listing transiently fails; branch creation remains safe.
+      }
+    }
     let branchExists = false;
     try {
       api(`repos/${repo}/git/ref/heads/${branch}`);
@@ -198,7 +222,8 @@ function main(argv) {
     }
   }
 
-  console.log(`\n${dryRun ? 'would open' : 'opened'} ${opened}, skipped ${skipped}, failed ${failed}.`);
+  const deferredPart = deferred ? `, deferred ${deferred}` : '';
+  console.log(`\n${dryRun ? 'would open' : 'opened'} ${opened}, skipped ${skipped}${deferredPart}, failed ${failed}.`);
   return failed ? 1 : 0;
 }
 

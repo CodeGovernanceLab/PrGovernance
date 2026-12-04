@@ -27,3 +27,16 @@ test('the manifest lists repositories from all four organizations', () => {
     assert.match(entry, /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/);
   }
 });
+
+test('findConflictingGovernancePr defers when an open retire-* PR exists', async () => {
+  const { findConflictingGovernancePr } = await load();
+  const target = 'chore/pin-prgovernance-04fe02de';
+  assert.equal(findConflictingGovernancePr([
+    { number: 10, head: { ref: target } },
+    { number: 11, head: { ref: 'feat/unrelated' } },
+  ], target), null);
+  const found = findConflictingGovernancePr([
+    { number: 12, head: { ref: 'chore/retire-legacy-review' } },
+  ], target);
+  assert.equal(found?.number, 12);
+});
