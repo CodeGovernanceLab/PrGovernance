@@ -162,6 +162,58 @@ class InitRepoAndAuditTests(unittest.TestCase):
             self.assertEqual(res["vulture"], "clean")
             self.assertEqual(res["knip"], "skipped (not installed)")
 
+    def test_audit_flags_missing_arch_guardrail_only_above_threshold(self):
+        sha = "b" * 40
+        large_missing = evaluate_repo_snapshot(
+            repo="QuantStrategyLab/LargeService",
+            archived=False,
+            visibility="public",
+            has_agents_md=True,
+            has_claude_md=True,
+            has_branch_protection=True,
+            pinned_shas=[sha],
+            canonical_sha=sha,
+            oversized_files=[],
+            has_arch_guardrail=False,
+            code_file_count=20,
+        )
+        self.assertIsNotNone(large_missing)
+        assert large_missing is not None
+        self.assertIn(
+            "missing architecture guardrail (import-linter/dependency-cruiser/detekt/swiftlint/archunit)",
+            large_missing.issues,
+        )
+
+        small_exempt = evaluate_repo_snapshot(
+            repo="QuantStrategyLab/SmallTool",
+            archived=False,
+            visibility="public",
+            has_agents_md=True,
+            has_claude_md=True,
+            has_branch_protection=True,
+            pinned_shas=[sha],
+            canonical_sha=sha,
+            oversized_files=[],
+            has_arch_guardrail=False,
+            code_file_count=19,
+        )
+        self.assertIsNone(small_exempt)
+
+        large_guarded = evaluate_repo_snapshot(
+            repo="QuantStrategyLab/GuardedService",
+            archived=False,
+            visibility="public",
+            has_agents_md=True,
+            has_claude_md=True,
+            has_branch_protection=True,
+            pinned_shas=[sha],
+            canonical_sha=sha,
+            oversized_files=[],
+            has_arch_guardrail=True,
+            code_file_count=50,
+        )
+        self.assertIsNone(large_guarded)
+
 
 if __name__ == "__main__":
     unittest.main()
