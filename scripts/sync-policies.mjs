@@ -14,10 +14,24 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = '.github/governance/policy.json';
+const RISK_GATE_WORKFLOW = '.github/workflows/risk-gate.yml';
 const BRANCH = 'chore/policy-tier';
+const GOVERNANCE_REPO = 'CodeGovernanceLab/PrGovernance';
+export const MIN_POLICY_PIN_SHA = 'b540fc2eed7fa0a80c1a70b419581df2a49b0eec';
 
 // The fields this script owns. Anything else in a policy file is left alone.
 export const FIELDS = ['blocking_severity', 'block_unresolved_threads', 'require_clearing_label_on_r2', 'require_owner_approval_on_r2'];
+
+export function extractRiskGatePin(workflowContent) {
+  const match = String(workflowContent || '').match(new RegExp(`${GOVERNANCE_REPO}[^@\\s]*@([^\\s'"]+)`));
+  return match ? match[1] : null;
+}
+
+export function isPinAtLeast(pinnedSha, minSha, compareStatus = '') {
+  if (!pinnedSha || !/^[a-f0-9]{40}$/.test(pinnedSha)) return false;
+  if (pinnedSha === minSha) return true;
+  return compareStatus === 'ahead' || compareStatus === 'identical';
+}
 
 export function applyTier(policy, tier) {
   const next = { ...policy };
@@ -73,6 +87,7 @@ function openPull(repo, base, title, body) {
 
 function main(argv) {
   const dryRun = argv.includes('--dry-run');
+  const skipPinCheck = argv.includes('--skip-pin-check');
   const orgIndex = argv.indexOf('--org');
   const onlyOrg = orgIndex === -1 ? null : argv[orgIndex + 1];
   const manifest = JSON.parse(readFileSync(join(HERE, 'policy-tiers.json'), 'utf8'));
@@ -99,6 +114,24 @@ function main(argv) {
       console.log(`${repo}: already ${tierName}`);
       skipped += 1;
       continue;
+    }
+    if (!skipPinCheck) {
+      let pinned = null;
+      let status = '';
+      try {
+        const wf = retry(() => api(`repos/${repo}/contents/${RISK_GATE_WORKFLOW}?ref=${base}`));
+        pinned = extractRiskGatePin(Buffer.from(wf.content, 'base64').toString('utf8'));
+        if (pinned && /^[a-f0-9]{40}$/.test(pinned) && pinned !== MIN_POLICY_PIN_SHA) {
+          status = retry(() => api(`repos/${GOVERNANCE_REPO}/compare/${MIN_POLICY_PIN_SHA}...${pinned}`)).status || '';
+        }
+      } catch {
+        status = '';
+      }
+      if (!isPinAtLeast(pinned, MIN_POLICY_PIN_SHA, status)) {
+        console.log(`${repo}: skipped (pin ${pinned ? pinned.slice(0, 8) : 'missing'} predates ${MIN_POLICY_PIN_SHA.slice(0, 8)}; run sync-pins first)`);
+        skipped += 1;
+        continue;
+      }
     }
     const next = applyTier(policy, tier);
     if (dryRun) {
