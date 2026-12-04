@@ -8,10 +8,17 @@
 
 const SCHEMA = 'pr-governance/v3';
 const MODES = ['enforce', 'local', 'report-only'];
-const POLICY_FIELDS = ['version', 'mode', 'reviewer', 'r0_paths', 'r2_paths',
+const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
-const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewers', 'review_routing', 'max_r1_diff_lines',
-  'blocking_severity', 'block_unresolved_threads'];
+const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewer', 'reviewers', 'review_routing',
+  'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads'];
+// A policy file may leave the reviewer identity to protected configuration, so
+// a missing reviewer names every accepted source instead of surfacing as a
+// generic field error. The three legacy variables remain a valid explicit
+// configuration; downstream callers feed them from RISK_GATE_REVIEWER_*.
+const REVIEWER_CONFIG_HINT = 'GOVERNANCE_REVIEWERS_JSON, repository policy reviewer/reviewers, '
+  + 'or the GOVERNANCE_REVIEWER_APP_ID, GOVERNANCE_REVIEWER_USER_ID and GOVERNANCE_REVIEWER_LOGIN variables';
+const REVIEWER_CONFIG_CODE = 'REVIEWER_CONFIG';
 const REVIEWER_FIELDS = ['provider', 'app_id', 'user_id', 'login'];
 const OWNER_FIELDS = ['user_id', 'login'];
 const PROVIDERS = ['claude', 'codex', 'cursor', 'deepseek', 'opencode'];
@@ -142,12 +149,73 @@ const sameReviewer = (left, right) => left.provider === right.provider
   && left.user_id === right.user_id
   && normalizeLogin(left.login) === normalizeLogin(right.login);
 
+const reviewerConfigError = detail => Object.assign(
+  new Error(`${detail}: provide ${REVIEWER_CONFIG_HINT}`),
+  { code: REVIEWER_CONFIG_CODE },
+);
+
+// Explicit reviewer configuration wins over the repository policy. A full JSON
+// chain is tried first, then the three legacy variables; a partial legacy set
+// fails closed instead of silently falling back to the committed policy.
+function reviewersFromEnv(env = {}) {
+  const raw = env.GOVERNANCE_REVIEWERS_JSON;
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw reviewerConfigError('GOVERNANCE_REVIEWERS_JSON is not valid JSON');
+  }
+  if (!Array.isArray(parsed) || !parsed.length) {
+    throw reviewerConfigError('GOVERNANCE_REVIEWERS_JSON must be a non-empty array');
+  }
+  return parsed;
+}
+
+function reviewerFromEnv(env = {}) {
+  const appId = env.GOVERNANCE_REVIEWER_APP_ID;
+  const userId = env.GOVERNANCE_REVIEWER_USER_ID;
+  const login = env.GOVERNANCE_REVIEWER_LOGIN;
+  if (!appId && !userId && !login) return null;
+  const app = Number(appId);
+  const user = Number(userId);
+  if (!Number.isSafeInteger(app) || app < 1 || !Number.isSafeInteger(user) || user < 1
+    || typeof login !== 'string' || !login) {
+    throw reviewerConfigError('Incomplete reviewer configuration');
+  }
+  return { provider: env.GOVERNANCE_REVIEWER_PROVIDER || 'opencode', app_id: app, user_id: user, login };
+}
+
+// The gate and the nudge both resolve a reviewer through this function, so a
+// receipt is judged against exactly the identities the gate would accept.
+function resolveReviewerPolicy(policy, env = {}) {
+  const resolved = { ...policy };
+  const reviewers = reviewersFromEnv(env);
+  if (reviewers) {
+    resolved.reviewers = reviewers;
+    resolved.reviewer = reviewers[0];
+  } else {
+    const reviewer = reviewerFromEnv(env);
+    if (reviewer) {
+      resolved.reviewer = reviewer;
+      resolved.reviewers = [reviewer];
+    }
+  }
+  if (resolved.reviewer === undefined
+    && !(Array.isArray(resolved.reviewers) && resolved.reviewers.length > 0)) {
+    throw reviewerConfigError('Reviewer configuration is required');
+  }
+  return resolved;
+}
+
 function reviewerChain(policy) {
   const chain = Array.isArray(policy.reviewers) && policy.reviewers.length
     ? policy.reviewers
     : [policy.reviewer];
   for (const entry of chain) validateReviewer(entry, 'reviewer');
-  assert(sameReviewer(chain[0], policy.reviewer), 'reviewer must match reviewers[0]');
+  if (policy.reviewer !== undefined) {
+    assert(sameReviewer(chain[0], policy.reviewer), 'reviewer must match reviewers[0]');
+  }
   const ids = new Set();
   for (const entry of chain) {
     assert(!ids.has(entry.user_id), 'Duplicate reviewer user id in reviewers');
@@ -160,7 +228,9 @@ function validatePolicy(policy) {
   sameKeys(policy, POLICY_FIELDS, 'policy', POLICY_OPTIONAL_FIELDS);
   assert(policy.version === SCHEMA, `Unsupported policy version: ${String(policy.version)}`);
   assert(MODES.includes(policy.mode), `Unsupported policy mode: ${String(policy.mode)}`);
-  validateReviewer(policy.reviewer, 'reviewer');
+  assert(policy.reviewer !== undefined || (Array.isArray(policy.reviewers) && policy.reviewers.length > 0),
+    `Reviewer configuration is required: provide ${REVIEWER_CONFIG_HINT}`);
+  if (policy.reviewer !== undefined) validateReviewer(policy.reviewer, 'reviewer');
   if (policy.reviewers !== undefined) reviewerChain(policy);
   // The owner comes from protected repository variables, so the committed
   // policy may leave it out. When it is present, it must be well formed.
@@ -734,9 +804,10 @@ function completeTemplate(body) {
 }
 
 module.exports = {
-  SCHEMA, MODES, CLEARING_LABELS, MARKER_NAMES, REVIEW_TEXT,
+  SCHEMA, MODES, CLEARING_LABELS, MARKER_NAMES, REVIEW_TEXT, REVIEWER_CONFIG_CODE, REVIEWER_CONFIG_HINT,
   sha256Hex, canonical, digest, isSha,
-  validatePolicy, reviewerChain, validateReviewer, pathTier, completePatch, classify, completeTemplate, binding,
+  validatePolicy, reviewerChain, validateReviewer, reviewersFromEnv, reviewerFromEnv, resolveReviewerPolicy,
+  pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
   reviewerEvidence, dependabotEvidence, labelEvidence, templateVerdict, evaluate,
 };

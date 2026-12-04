@@ -7,8 +7,7 @@ const main = require('./main.cjs');
 const POLICY = {
   version: 'pr-governance/v3',
   mode: 'enforce',
-  reviewer: { provider: 'codex', app_id: 1144995, user_id: 199175422,
-    login: 'chatgpt-codex-connector[bot]' },
+  reviewer: { provider: 'claude', app_id: 2, user_id: 202, login: 'reviewer[bot]' },
   r0_paths: [],
   r2_paths: [],
   dependabot_template_exemption: true,
@@ -30,6 +29,9 @@ const context = { repo: { owner: 'example-org', repo: 'example-repo' }, payload:
 
 async function load(policy, environment) {
   const saved = { ...process.env };
+  // Start from a clean reviewer configuration so the host environment cannot satisfy a test.
+  for (const key of ['GOVERNANCE_REVIEWERS_JSON', 'GOVERNANCE_DISPATCH_MENTIONS_JSON', 'GOVERNANCE_REVIEWER_APP_ID',
+    'GOVERNANCE_REVIEWER_USER_ID', 'GOVERNANCE_REVIEWER_LOGIN', 'GOVERNANCE_REVIEWER_PROVIDER']) delete process.env[key];
   Object.assign(process.env, environment);
   try {
     return await main.loadPolicy(githubFor(policy), context, 'main');
@@ -39,6 +41,8 @@ async function load(policy, environment) {
     delete process.env.GOVERNANCE_REVIEWER_APP_ID;
     delete process.env.GOVERNANCE_REVIEWER_USER_ID;
     delete process.env.GOVERNANCE_REVIEWER_LOGIN;
+    delete process.env.GOVERNANCE_REVIEWER_PROVIDER;
+    delete process.env.GOVERNANCE_REVIEWERS_JSON;
     Object.assign(process.env, saved);
   }
 }
@@ -66,13 +70,77 @@ const REVIEWER_ENV = { ...OWNER_ENV, GOVERNANCE_REVIEWER_APP_ID: '7',
 
 test('reviewer configuration replaces a committed reviewer', async () => {
   const { policy } = await load(POLICY, REVIEWER_ENV);
-  assert.deepEqual(policy.reviewer, { provider: 'codex', app_id: 7, user_id: 8, login: 'reviewer[bot]' });
+  assert.deepEqual(policy.reviewer, { provider: 'opencode', app_id: 7, user_id: 8, login: 'reviewer[bot]' });
 });
 
 test('a policy without reviewer is valid when the variables are set', async () => {
   const { reviewer, ...rest } = POLICY;
   const { policy } = await load(rest, REVIEWER_ENV);
-  assert.deepEqual(policy.reviewer, { provider: 'codex', app_id: 7, user_id: 8, login: 'reviewer[bot]' });
+  assert.deepEqual(policy.reviewer, { provider: 'opencode', app_id: 7, user_id: 8, login: 'reviewer[bot]' });
+});
+
+test('the configured provider is used when it is set', async () => {
+  const { policy } = await load(POLICY, { ...REVIEWER_ENV, GOVERNANCE_REVIEWER_PROVIDER: 'claude' });
+  assert.equal(policy.reviewer.provider, 'claude');
+});
+
+test('a full reviewer chain is read from GOVERNANCE_REVIEWERS_JSON', async () => {
+  const chain = [
+    { provider: 'opencode', app_id: 7, user_id: 8, login: 'reviewer[bot]' },
+    { provider: 'deepseek', app_id: 9, user_id: 10, login: 'fallback[bot]' },
+  ];
+  const { reviewer, ...rest } = POLICY;
+  const { policy } = await load(rest, { ...OWNER_ENV, GOVERNANCE_REVIEWERS_JSON: JSON.stringify(chain) });
+  assert.deepEqual(policy.reviewers, chain);
+  assert.deepEqual(policy.reviewer, chain[0]);
+});
+
+test('a policy without reviewer and without GOVERNANCE_REVIEWERS_JSON fails closed by name', async () => {
+  const { reviewer, ...rest } = POLICY;
+  await assert.rejects(load(rest, OWNER_ENV), /GOVERNANCE_REVIEWERS_JSON/);
+});
+
+test('the accepted reviewer inputs reach the log and failure reason through runGate', async () => {
+  const { reviewer, ...unconfigured } = POLICY;
+  const written = [];
+  const warnings = [];
+  const failed = [];
+  const github = {
+    paginate: async (method, params) => (await method(params)).data,
+    rest: {
+      repos: {
+        get: async () => ({ data: { default_branch: 'main' } }),
+        getBranch: async () => ({ data: { commit: { sha: 'a'.repeat(40) } } }),
+        getContent: async () => ({ data: { type: 'file', encoding: 'base64',
+          content: Buffer.from(JSON.stringify(unconfigured)).toString('base64') } }),
+        listCommitStatusesForRef: async () => ({ data: [] }),
+        createCommitStatus: async params => { written.push(params); return { data: params }; },
+      },
+      pulls: {
+        get: async () => ({ data: { number: 7, state: 'open', head: { sha: 'b'.repeat(40) },
+          base: { ref: 'main', sha: 'a'.repeat(40) } } }),
+        list: async () => ({ data: [] }),
+      },
+    },
+  };
+  const result = await withEnvironment(OWNER_ENV, () => main.runGate({
+    github,
+    core: { info() {}, warning: message => warnings.push(message), setFailed: message => failed.push(message) },
+    context: { eventName: 'pull_request_target', repo: { owner: 'example-org', repo: 'example-repo' },
+      payload: { action: 'labeled', label: { name: 'agent-approved' },
+        pull_request: { number: 7, state: 'open', head: { sha: 'b'.repeat(40) }, base: { ref: 'main' } } },
+      serverUrl: 'https://github.example', runId: 9 },
+  }));
+  const observed = [warnings.join('\n'), failed.join('\n'), result.failures.map(item => item.message).join('\n')];
+  for (const text of observed) {
+    assert.match(text, /GOVERNANCE_REVIEWERS_JSON/);
+    assert.match(text, /repository policy reviewer\/reviewers/);
+    assert.match(text, /GOVERNANCE_REVIEWER_APP_ID/);
+    assert.match(text, /GOVERNANCE_REVIEWER_USER_ID/);
+    assert.match(text, /GOVERNANCE_REVIEWER_LOGIN/);
+  }
+  assert.deepEqual(written.map(item => [item.context, item.state]),
+    [['pr-template', 'error'], ['ai-review', 'error'], ['risk-gate', 'error']]);
 });
 
 test('an incomplete reviewer configuration fails closed', async () => {
@@ -89,12 +157,20 @@ test('an incomplete owner configuration fails closed', async () => {
 
 async function withEnvironment(environment, action) {
   const saved = { ...process.env };
-  delete process.env.GOVERNANCE_RECORD_LABEL;
+  for (const key of ['GOVERNANCE_RECORD_LABEL', 'GOVERNANCE_OWNER_ID', 'GOVERNANCE_OWNER_LOGIN',
+    'GOVERNANCE_REVIEWER_APP_ID', 'GOVERNANCE_REVIEWER_USER_ID', 'GOVERNANCE_REVIEWER_LOGIN',
+    'GOVERNANCE_REVIEWER_PROVIDER', 'GOVERNANCE_REVIEWERS_JSON', 'GOVERNANCE_DISPATCH_MENTIONS_JSON']) {
+    delete process.env[key];
+  }
   Object.assign(process.env, environment);
   try {
     return await action();
   } finally {
-    delete process.env.GOVERNANCE_RECORD_LABEL;
+    for (const key of ['GOVERNANCE_RECORD_LABEL', 'GOVERNANCE_OWNER_ID', 'GOVERNANCE_OWNER_LOGIN',
+      'GOVERNANCE_REVIEWER_APP_ID', 'GOVERNANCE_REVIEWER_USER_ID', 'GOVERNANCE_REVIEWER_LOGIN',
+      'GOVERNANCE_REVIEWER_PROVIDER', 'GOVERNANCE_REVIEWERS_JSON', 'GOVERNANCE_DISPATCH_MENTIONS_JSON']) {
+      delete process.env[key];
+    }
     Object.assign(process.env, saved);
   }
 }

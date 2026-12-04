@@ -1,5 +1,5 @@
 name: PR governance
-description: Evaluate pull request governance evidence, request a Codex review, or scan for secrets.
+description: Evaluate pull request governance evidence, request an AI review, or scan for secrets.
 inputs:
   mode:
     description: "gate, nudge or scan"
@@ -32,7 +32,7 @@ runs:
           const { runGate } = require(path.join(process.env.GOVERNANCE_ACTION_PATH, 'scripts', 'main.cjs'));
           await runGate({ github, context, core });
 
-    - name: Request a Codex review when the current head has no receipt
+    - name: Request an AI review when the current head has no receipt
       if: inputs.mode == 'nudge'
       uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
       env:

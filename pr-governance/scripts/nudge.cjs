@@ -1,15 +1,21 @@
 'use strict';
 
-// Posts one review request per head for subscription reviewers that are turned
-// on. Codex defaults on and Claude defaults off; set CODEX_REVIEW_ENABLED and
-// CLAUDE_REVIEW_ENABLED to true or false. A reviewer that is off is not
-// mentioned. When none remain, this script posts nothing and the DeepSeek
-// reviewer takes the head. Cursor and Bugbot are not requested.
+// Posts one review request per head for the subscription reviewer that is
+// turned on. Claude is the only subscription reviewer and defaults off; set
+// CLAUDE_REVIEW_ENABLED to true or false. CODEX_REVIEW_ENABLED is ignored.
+// A reviewer that is off is not mentioned. When none remain, this script posts
+// nothing and the DeepSeek reviewer takes the head. Cursor and Bugbot are not
+// requested.
+//
+// Reviewer identities come from the same three sources as the gate:
+// GOVERNANCE_REVIEWERS_JSON, the repository policy `reviewer`/`reviewers`, or
+// the legacy GOVERNANCE_REVIEWER_* variables.
 
 const gate = require('./gate.cjs');
 const defaults = require('../policy.default.json');
 const { flagsFromEnv, selectReviewRoute } = require('./review_route.cjs');
 
+const POLICY_PATH = '.github/governance/policy.json';
 const MIN_HEAD_AGE_MS = 10 * 60 * 1000;
 const MAX_PULL_REQUESTS = 100;
 const QUOTA_PATTERN = /\b(?:usage\s+limit|rate\s*limit|quota\s+(?:exceeded|reached|exhausted)|out\s+of\s+credits?|limit\s+reached|try\s+again\s+later)\b|额度已用完|达到上限/i;
@@ -37,32 +43,55 @@ function dispatchMentions(policy) {
   }
   return policy.review_routing?.dispatch_mentions
     ?? defaults.review_routing?.dispatch_mentions
-    ?? ['@codex review', '@claude review'];
+    ?? ['@claude review'];
 }
 
-function reviewerConfig() {
-  const raw = process.env.GOVERNANCE_REVIEWERS_JSON;
-  if (raw) {
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new Error('GOVERNANCE_REVIEWERS_JSON is not valid JSON');
+// The repository policy is read from the default branch, never from the pull
+// request head. A missing or unreadable policy falls back to the shipped
+// default, so an explicitly configured reviewer still works while a repository
+// that moved its reviewer into policy.json is honoured too.
+async function readRepositoryPolicy(github, context) {
+  try {
+    let branch = context.payload?.repository?.default_branch
+      || context.payload?.pull_request?.base?.ref;
+    if (!branch) {
+      // The payload usually names the default branch; otherwise ask the API.
+      // Reading without a ref also means the default branch, so a missing
+      // lookup still reaches the same trusted content.
+      try {
+        const { data } = await github.rest.repos.get(context.repo);
+        branch = data?.default_branch;
+      } catch {
+        branch = null;
+      }
     }
-    if (!Array.isArray(parsed) || !parsed.length) throw new Error('GOVERNANCE_REVIEWERS_JSON must be a non-empty array');
-    const policy = { ...defaults, reviewers: parsed, reviewer: parsed[0] };
-    gate.validatePolicy(policy);
-    return { chain: gate.reviewerChain(policy), mentions: dispatchMentions(policy) };
+    const params = { ...context.repo, path: POLICY_PATH };
+    if (branch) params.ref = branch;
+    const { data } = await github.rest.repos.getContent(params);
+    if (data?.type !== 'file' || typeof data.content !== 'string') return null;
+    return JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
+  } catch (error) {
+    // Only a missing policy file falls back to the defaults; any other failure
+    // stops this run so a transient error cannot cause a duplicate review request.
+    if (error?.status === 404) return null;
+    throw new Error(`Repository policy unavailable (${error?.status || error?.message || 'error'}); nudge skipped`);
   }
-  const policy = gate.validatePolicy(defaults);
-  return { chain: gate.reviewerChain(policy), mentions: dispatchMentions(policy) };
 }
 
-function receiptFor(comments, head, chain) {
-  return comments.some(comment => gate.matchesAnyReviewer(comment.user, chain)
-    && typeof comment.body === 'string'
-    && gate.MARKER_NAMES.some(name => comment.body.includes(name))
-    && comment.body.includes(head));
+async function reviewerConfig(github, context) {
+  const repositoryPolicy = await readRepositoryPolicy(github, context);
+  const resolved = gate.resolveReviewerPolicy(repositoryPolicy ?? defaults, process.env);
+  const policy = gate.validatePolicy(resolved);
+  return { policy, chain: gate.reviewerChain(policy), mentions: dispatchMentions(policy) };
+}
+
+// A receipt suppresses the nudge only when the gate itself would accept it for
+// this head: same configured identity, same marker parsing, completed state,
+// complete coverage, a matching commit and a fresh enough timestamp. That
+// includes the legacy codex-review-receipt:v1 and codex-review-state:v1 markers.
+function receiptFor(comments, head, policy, now = Math.floor(Date.now() / 1000)) {
+  const snapshot = { pr: { head: { sha: head } }, comments, threads: [] };
+  return gate.reviewerEvidence(snapshot, policy, now).state === 'success';
 }
 
 function findNudgeComment(comments, head, stage) {
@@ -120,10 +149,16 @@ function nudgeBody(head, mentions, stage = 1) {
   return lines.join('\n');
 }
 
+// The handle must be the leading `@claude review`, not any occurrence of the
+// word Claude in a longer instruction. A custom trailing instruction is kept.
+const CLAUDE_MENTION = /^@claude\s+review(?:\s|$)/i;
+
 function mentionFor(provider, configured) {
-  if (provider === 'codex') return configured[0] || '@codex review';
-  if (provider === 'claude') return configured[1] || '@claude review';
-  return null;
+  if (provider !== 'claude') return null;
+  // Dispatch mentions may still carry a stale Codex entry first, so select the
+  // entry whose handle names Claude instead of assuming a position.
+  return configured.find(mention => CLAUDE_MENTION.test(String(mention).trim()))
+    || '@claude review';
 }
 
 function apiReviewMention() {
@@ -153,7 +188,7 @@ async function reviewRequested(github, repo, pr, core, config) {
     ...repo, issue_number: pr.number, per_page: 100,
   });
   const selected = routeFor(comments, config.chain, head);
-  if (receiptFor(comments, head, selected.chain)) return 'reviewed';
+  if (receiptFor(comments, head, config.policy)) return 'reviewed';
   if (selected.route.kind === 'deepseek') {
     if (findNudgeComment(comments, head, 'deepseek')) return 'api-fallback';
     const mention = apiReviewMention();
@@ -215,7 +250,7 @@ async function reviewRequested(github, repo, pr, core, config) {
 }
 
 async function run({ github, context, core }) {
-  const config = reviewerConfig();
+  const config = await reviewerConfig(github, context);
   const repo = { owner: context.repo.owner, repo: context.repo.repo };
   let pulls;
   if (context.payload.pull_request) {

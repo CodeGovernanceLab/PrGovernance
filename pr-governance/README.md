@@ -1,14 +1,14 @@
 # Organization PR governance
 
 One action and four caller workflows shared by every public repository in the
-organization. AI review asks for Codex, Claude, or both, according to
-`CODEX_REVIEW_ENABLED` and `CLAUDE_REVIEW_ENABLED`.
+organization. AI review asks for Claude according to `CLAUDE_REVIEW_ENABLED`.
+`CODEX_REVIEW_ENABLED` is ignored: Codex is not a routed reviewer.
 
-An empty value leaves Codex on and Claude off. When both are false, or an
-enabled reviewer reports a quota limit on this head and no other subscription
-reviewer is on, the workflow posts `GOVERNANCE_API_REVIEW_MENTION` so the
-DeepSeek reviewer starts. Cursor and Bugbot are not requested. No workflow
-identifies or depends on the agent that wrote a pull request.
+An empty value leaves Claude off. When Claude is false, or it reports a quota
+limit on this head and no other subscription reviewer is on, the workflow posts
+`GOVERNANCE_API_REVIEW_MENTION` so the DeepSeek reviewer starts. Cursor and
+Bugbot are not requested. No workflow identifies or depends on the agent that
+wrote a pull request.
 
 ## What is enforced
 
@@ -96,23 +96,24 @@ organization community-health files.
 ## Wiring a repository
 
 1. Copy `.github/governance/policy.json` from `policy.default.json` and set
-   `reviewer` and repository-specific `r2_paths`. Leave `owner` out: account
-   identities belong in protected configuration, so the action reads
-   `RISK_GATE_OWNER_ID` and `RISK_GATE_OWNER` from repository or organization
-   variables and replaces `owner` when they are set. A repository whose content
-   rules keep accounts out of public source may also leave `reviewer` out and
-   set `RISK_GATE_REVIEWER_APP_ID`, `RISK_GATE_REVIEWER_USER_ID` and
-   `RISK_GATE_REVIEWER_LOGIN` instead; or set organization variable
-   `GOVERNANCE_REVIEWERS_JSON` to the full ordered chain (see
-   `reviewers.example.json`). A partial set fails closed.
-2. Copy `templates/risk-gate.yml`,
-   `templates/gitleaks.yml` and `templates/weekly-secret-scan.yml` into
-   `.github/workflows/`, replacing `__GOVERNANCE_REPO__` with
-   `CodeGovernanceLab/PrGovernance` and `__GOVERNANCE_SHA__` with the full 40-character
-   commit SHA from `CodeGovernanceLab/PrGovernance` `main`. `templates/codex-nudge.yml` is only for
-   subscription reviewers (Codex, Claude) and is not installed by default. Copy `templates/pr-review-signal.yml`
-   unchanged as well: review events on fork and Dependabot pull requests get a
-   read-only token, so the gate is started by that workflow's completion instead.
+   repository-specific `r2_paths`. The shipped default carries no reviewer, so
+   set `reviewer` here or configure it through protected variables. Leave
+   `owner` out: account identities belong in protected configuration, so the
+   action reads `RISK_GATE_OWNER_ID` and `RISK_GATE_OWNER` from repository or
+   organization variables and replaces `owner` when they are set. The reviewer
+   has the same three accepted sources; see [Reviewer configuration](#reviewer-configuration).
+2. Copy `templates/risk-gate.yml`, `templates/gitleaks.yml` and
+   `templates/weekly-secret-scan.yml` into `.github/workflows/`, replacing
+   `__GOVERNANCE_REPO__` with `CodeGovernanceLab/PrGovernance` and
+   `__GOVERNANCE_SHA__` with the full 40-character commit SHA from
+   `CodeGovernanceLab/PrGovernance` `main`. `scripts/init_repo.py` no longer
+   scaffolds a review-request workflow. `templates/review-nudge.yml` remains
+   available for a repository that still wants the scheduled request; if it is
+   copied, keep its `pull-requests: write` and `issues: write` permissions,
+   because posting the review request comment on a pull request needs both.
+   Copy `templates/pr-review-signal.yml` unchanged as well: review events on
+   fork and Dependabot pull requests get a read-only token, so the gate is
+   started by that workflow's completion instead.
 3. Add the required contexts to branch protection on the default branch:
    `pr-template`, `ai-review`, `risk-gate`, `Gitleaks`, and the repository's
    own checks. Keep `strict` (require branches to be up to date) and
@@ -122,8 +123,40 @@ organization community-health files.
 
 The owner identity comes from the `RISK_GATE_OWNER_ID` and `RISK_GATE_OWNER`
 variables. A policy that still carries `owner` keeps working until the
-variables are set, but no account identity is required in the file. The
-reviewer follows the same rule through the `RISK_GATE_REVIEWER_*` variables.
+variables are set, but no account identity is required in the file.
+
+## Reviewer configuration
+
+The gate accepts the reviewer identity from exactly three sources:
+
+1. `GOVERNANCE_REVIEWERS_JSON` — the full ordered reviewer chain as JSON (see
+   `reviewers.example.json`). This is the highest-precedence source.
+2. The legacy `GOVERNANCE_REVIEWER_APP_ID`, `GOVERNANCE_REVIEWER_USER_ID` and
+   `GOVERNANCE_REVIEWER_LOGIN` variables, with the optional
+   `GOVERNANCE_REVIEWER_PROVIDER` (default `opencode`). These are the variables
+   43 downstream `risk-gate.yml` workflows populate from the
+   `RISK_GATE_REVIEWER_APP_ID`, `RISK_GATE_REVIEWER_USER_ID` and
+   `RISK_GATE_REVIEWER_LOGIN` repository or organization variables, so that
+   configuration remains valid and unchanged.
+3. Repository policy `reviewer` or `reviewers` in
+   `.github/governance/policy.json`, read from the default branch head. This is
+   the only source that is committed to the repository.
+
+An explicit environment configuration (source 1 or 2) overrides the policy. A
+legacy set that names only some of the three variables fails closed rather than
+falling back to a committed identity. When no source configures a reviewer, the
+gate fails closed with an error that names all three accepted inputs, for
+example:
+
+```
+Reviewer configuration is required: provide GOVERNANCE_REVIEWERS_JSON,
+repository policy reviewer/reviewers, or the GOVERNANCE_REVIEWER_APP_ID,
+GOVERNANCE_REVIEWER_USER_ID and GOVERNANCE_REVIEWER_LOGIN variables
+```
+
+The scheduled review request (`nudge.cjs`) resolves the reviewer through the
+same sources, so it asks for the identity the gate will accept and reads the
+repository policy from the default branch, never from the pull request head.
 
 ## Trust model
 

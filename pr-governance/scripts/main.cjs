@@ -19,35 +19,10 @@ function configuredOwner() {
   return { user_id: id, login };
 }
 
-// The reviewer is the same kind of account identity, so a repository that keeps
-// accounts out of public source can configure it the same way. A partial set
-// fails closed instead of falling back to a committed identity.
-function configuredReviewer() {
-  const appId = process.env.GOVERNANCE_REVIEWER_APP_ID;
-  const userId = process.env.GOVERNANCE_REVIEWER_USER_ID;
-  const login = process.env.GOVERNANCE_REVIEWER_LOGIN;
-  if (!appId && !userId && !login) return null;
-  const app = Number(appId);
-  const user = Number(userId);
-  if (!Number.isSafeInteger(app) || app < 1 || !Number.isSafeInteger(user) || user < 1
-    || typeof login !== 'string' || !login) {
-    throw new Error('Incomplete reviewer configuration');
-  }
-  return { provider: process.env.GOVERNANCE_REVIEWER_PROVIDER || 'codex', app_id: app, user_id: user, login };
-}
-
-function configuredReviewers() {
-  const raw = process.env.GOVERNANCE_REVIEWERS_JSON;
-  if (!raw) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error('GOVERNANCE_REVIEWERS_JSON is not valid JSON');
-  }
-  if (!Array.isArray(parsed) || !parsed.length) throw new Error('GOVERNANCE_REVIEWERS_JSON must be a non-empty array');
-  return parsed;
-}
+// The reviewer is resolved by the gate's shared reviewer chain: an explicit
+// GOVERNANCE_REVIEWERS_JSON first, then the legacy GOVERNANCE_REVIEWER_*
+// variables, then the repository policy itself. OpenCode is the default
+// provider because Codex is no longer routed.
 
 async function defaultBranch(github, context) {
   const known = context.payload?.repository?.default_branch
@@ -75,17 +50,10 @@ async function loadPolicy(github, context, branch) {
   }
   const owner = configuredOwner();
   if (owner) policy.owner = owner;
-  const reviewers = configuredReviewers();
-  if (reviewers) {
-    policy.reviewers = reviewers;
-    policy.reviewer = reviewers[0];
-  } else {
-    const reviewer = configuredReviewer();
-    if (reviewer) {
-      policy.reviewer = reviewer;
-      policy.reviewers = [reviewer];
-    }
-  }
+  // Protected configuration overrides the committed policy, but a repository
+  // that keeps accounts in policy.json keeps working too. The shared resolver
+  // fails closed with every accepted input named when none is configured.
+  policy = gate.resolveReviewerPolicy(policy, process.env);
   gate.validatePolicy(policy);
   // Without an owner nobody can ever satisfy owner-approved, so a missing
   // configuration must fail the check instead of silently downgrading it.
@@ -104,17 +72,26 @@ async function runGate({ github, context, core }) {
     || context.payload?.pull_request?.base?.ref || '';
   let branch = fallback;
   let loaded = null;
+  // A missing reviewer configuration is actionable, so its fixed reason names
+  // every accepted input in both the Actions log and the failure the run
+  // reports. Any other exception keeps the fixed generic reason.
+  let policyProblem = 'policy unavailable';
   try {
     branch = await defaultBranch(github, context);
     loaded = await loadPolicy(github, context, branch);
   } catch (error) {
-    // A trusted policy that cannot be read must replace stale successes with
-    // blocking statuses instead of leaving the pull request looking green.
-    core?.warning?.(`Governance policy unavailable: ${error?.code || error?.name || 'Error'}`);
+    if (error?.code === gate.REVIEWER_CONFIG_CODE) {
+      policyProblem = `reviewer configuration required: provide ${gate.REVIEWER_CONFIG_HINT}`;
+      core?.warning?.(`Governance policy unavailable: ${policyProblem}`);
+    } else {
+      // A trusted policy that cannot be read must replace stale successes with
+      // blocking statuses instead of leaving the pull request looking green.
+      core?.warning?.(`Governance policy unavailable: ${error?.code || error?.name || 'Error'}`);
+    }
   }
   if (!loaded) {
     return run({ github, context, core, policy: null, policySha: null, policyCommit: null,
-      defaultBranch: branch || fallback });
+      defaultBranch: branch || fallback, policyProblem });
   }
   return run({ github, context, core, ...loaded, defaultBranch: branch });
 }

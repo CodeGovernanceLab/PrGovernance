@@ -155,6 +155,9 @@ def scaffold_repo(
 
     if visibility == "public":
         tpl_dir = gov_root / "pr-governance/templates"
+        # The review-request workflow is intentionally not scaffolded: the
+        # scheduled nudge is being retired (PrGovernance#64), so a new
+        # repository gets only the gate and scanning workflows.
         for tpl_name in ("gitleaks.yml", "risk-gate.yml", "pr-review-signal.yml"):
             src = tpl_dir / tpl_name
             if src.exists():

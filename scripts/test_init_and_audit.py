@@ -27,6 +27,9 @@ class InitRepoAndAuditTests(unittest.TestCase):
             self.assertEqual((target / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
             wf = (target / ".github/workflows/risk-gate.yml").read_text(encoding="utf-8")
             self.assertIn("CodeGovernanceLab/PrGovernance/pr-governance@" + "a" * 40, wf)
+            # PrGovernance#64 retires the scheduled nudge, so a new repository
+            # must not get a review-request workflow.
+            self.assertFalse((target / ".github/workflows/review-nudge.yml").exists())
             pyright = json.loads((target / "pyrightconfig.json").read_text(encoding="utf-8"))
             self.assertEqual(pyright["include"], ["src/sampleservice"])
 

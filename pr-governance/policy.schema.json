@@ -8,7 +8,6 @@
   "required": [
     "version",
     "mode",
-    "reviewer",
     "r0_paths",
     "r2_paths",
     "dependabot_template_exemption",
@@ -27,7 +26,7 @@
       ]
     },
     "reviewer": {
-      "description": "The only fixed identity in the gate. Reviewer-authored evidence is the sole review source.",
+      "description": "Optional. A reviewer identity may be supplied by protected configuration (GOVERNANCE_REVIEWERS_JSON or GOVERNANCE_REVIEWER_*). Reviewer-authored evidence is the sole review source.",
       "type": "object",
       "additionalProperties": false,
       "required": [
