@@ -38,6 +38,9 @@ def evaluate_repo_snapshot(
     has_precommit: bool | None = None,
     open_high_alerts: int | None = None,
     schedule_issues: tuple[str, ...] = (),
+    has_arch_guardrail: bool | None = None,
+    code_file_count: int = 0,
+    min_code_files_for_arch_guardrail: int = 20,
 ) -> RepoFinding | None:
     """Evaluate a repository snapshot and return drift/monolith findings if any."""
     if archived:
@@ -64,6 +67,8 @@ def evaluate_repo_snapshot(
             issues.append("missing .pre-commit-config.yaml")
     if open_high_alerts is not None and open_high_alerts > 0:
         issues.append(f"{open_high_alerts} open high/critical code-scanning alert(s)")
+    if has_arch_guardrail is False and code_file_count >= min_code_files_for_arch_guardrail:
+        issues.append("missing architecture guardrail (import-linter/dependency-cruiser/detekt/swiftlint/archunit)")
     issues.extend(schedule_issues)
     big = [f"{p} ({sz // 1024}KB)" for p, sz in oversized_files if sz >= max_file_bytes]
     if big:
@@ -165,6 +170,43 @@ def _open_high_alerts(
         if (alert.get("rule") or {}).get("security_severity_level") in {"high", "critical"}
     )
 
+_CODE_EXTS = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".java", ".kt", ".swift", ".go", ".rs")
+_IGNORED_PARTS = {".git", "node_modules", "vendor", "dist", "build", ".venv", "venv", "Pods", "target", "external"}
+
+
+def _count_code_files_and_guardrail(paths: dict[str, int] | list[str]) -> tuple[int, bool]:
+    """Count non-test/non-vendor code files and detect static architecture guardrail configs."""
+    code_count = 0
+    has_guardrail = False
+    for rel in paths:
+        p = Path(rel)
+        parts_lower = {part.lower() for part in p.parts}
+        if any(part in _IGNORED_PARTS for part in p.parts):
+            continue
+        name_lower = p.name.lower()
+        if (
+            name_lower in {".importlinter", "ruff.toml", ".ruff.toml", ".swiftlint.yml"}
+            or "dependency-cruiser" in name_lower
+            or "depcruise" in name_lower
+            or name_lower.startswith("knip.")
+            or "detekt" in name_lower
+            or "archunit" in name_lower
+            or "archtest" in name_lower
+        ):
+            has_guardrail = True
+        if (
+            p.suffix.lower() in _CODE_EXTS
+            and ".generated." not in name_lower
+            and not name_lower.endswith((".min.js", ".d.ts"))
+            and "test" not in parts_lower
+            and "tests" not in parts_lower
+            and "__tests__" not in parts_lower
+            and not any(k in name_lower for k in ("test_", "_test.", ".test.", ".spec."))
+        ):
+            code_count += 1
+    return code_count, has_guardrail
+
+
 def audit_namespace(
     owner: str,
     canonical_sha: str,
@@ -205,6 +247,7 @@ def audit_namespace(
                     pinned_shas.extend(PIN_RE.findall(text))
 
         oversized = [(p, sz) for p, sz in paths.items() if p.endswith((".py", ".ts", ".js", ".vue", ".java")) and sz >= 40960]
+        code_file_count, has_arch_guardrail = _count_code_files_and_guardrail(paths)
         schedule_issues = _scheduled_workflow_issues(slug, runner)
         high_alerts = _open_high_alerts(slug, runner)
         finding = evaluate_repo_snapshot(
@@ -219,6 +262,8 @@ def audit_namespace(
             oversized_files=oversized,
             open_high_alerts=high_alerts,
             schedule_issues=schedule_issues,
+            has_arch_guardrail=has_arch_guardrail,
+            code_file_count=code_file_count,
         )
         if finding:
             findings.append(finding)
