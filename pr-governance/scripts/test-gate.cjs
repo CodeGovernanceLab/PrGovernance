@@ -60,7 +60,7 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
   assert.deepEqual(declared, [...validated, 'owner', 'reviewer', 'reviewers', 'review_routing',
     'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
-    'require_clearing_label_on_r2'].sort());
+    'require_clearing_label_on_r2', 'require_owner_approval_on_r2'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
   assert.deepEqual(schema.properties.reviewer.required.sort(), ['app_id', 'login', 'provider', 'user_id']);
@@ -677,4 +677,28 @@ test('require_clearing_label_on_r2: false allows AI-reviewed R2 PR without label
   receiptMarker(strict);
   const strictBlocked = evaluate(strict);
   assert.equal(strictBlocked.statuses.find(s => s.context === 'risk-gate').state, 'failure');
+});
+
+test('require_owner_approval_on_r2: true rejects agent-approved and requires owner-approved', () => {
+  const agentOnly = receiptMarker(fixture({ path: 'config/app.json' }));
+  agentOnly.policy.require_owner_approval_on_r2 = true;
+  clearRecord(agentOnly, labelEvent(agentOnly, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  const denied = evaluate(agentOnly);
+  assert.equal(denied.allowed, false);
+  const deniedGate = denied.statuses.find(s => s.context === 'risk-gate');
+  assert.equal(deniedGate.state, 'failure');
+  assert.equal(deniedGate.description, 'R2: needs owner-approved');
+
+  const ownerBound = receiptMarker(fixture({ path: 'config/app.json' }));
+  ownerBound.policy.require_owner_approval_on_r2 = true;
+  clearRecord(ownerBound, labelEvent(ownerBound));
+  const accepted = evaluate(ownerBound);
+  assert.equal(accepted.allowed, true);
+  assert.equal(accepted.labels.applied, 'owner');
+  assert.match(accepted.statuses.find(s => s.context === 'risk-gate').description, /cleared by owner-approved/);
+
+  const conflict = fixture();
+  conflict.policy.require_owner_approval_on_r2 = true;
+  conflict.policy.require_clearing_label_on_r2 = false;
+  assert.throws(() => gate.validatePolicy(conflict.policy), /Conflicting R2 clearing policy flags/);
 });

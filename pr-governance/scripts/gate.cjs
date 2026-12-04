@@ -12,7 +12,7 @@ const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
 const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewer', 'reviewers', 'review_routing',
   'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
-  'require_clearing_label_on_r2'];
+  'require_clearing_label_on_r2', 'require_owner_approval_on_r2'];
 // A policy file may leave the reviewer identity to protected configuration, so
 // a missing reviewer names every accepted source instead of surfacing as a
 // generic field error. The three legacy variables remain a valid explicit
@@ -262,6 +262,11 @@ function validatePolicy(policy) {
   if (policy.require_clearing_label_on_r2 !== undefined) {
     assert(typeof policy.require_clearing_label_on_r2 === 'boolean', 'Invalid require_clearing_label_on_r2');
   }
+  if (policy.require_owner_approval_on_r2 !== undefined) {
+    assert(typeof policy.require_owner_approval_on_r2 === 'boolean', 'Invalid require_owner_approval_on_r2');
+  }
+  assert(!(policy.require_owner_approval_on_r2 === true && policy.require_clearing_label_on_r2 === false),
+    'Conflicting R2 clearing policy flags');
   if (policy.max_r1_diff_lines !== undefined) {
     assert(Number.isSafeInteger(policy.max_r1_diff_lines) && policy.max_r1_diff_lines >= 50
       && policy.max_r1_diff_lines <= 5000, 'Invalid max_r1_diff_lines');
@@ -729,8 +734,9 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   }
   const blocking = policy.block_unresolved_threads === false ? [] : threads.map(id => `thread:${id}`);
   if (review.reason === 'review_findings') blocking.push('marker:unresolved_findings');
-  const needsClearingLabel = risk.tier === 'R2' && policy.require_clearing_label_on_r2 !== false;
-  const tierOK = !needsClearingLabel || labels.applied !== null;
+  const needsOwnerOnly = risk.tier === 'R2' && policy.require_owner_approval_on_r2 === true;
+  const needsClearingLabel = risk.tier === 'R2' && (needsOwnerOnly || policy.require_clearing_label_on_r2 !== false);
+  const tierOK = !needsClearingLabel || (needsOwnerOnly ? labels.applied === 'owner' : labels.applied !== null);
   const allowed = review.state === 'success' && tierOK && template.ok;
   let reason;
   if (review.state === 'failure') reason = review.reason;
@@ -745,9 +751,14 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   // so an agent-cleared merge is visible instead of passing as a human review.
   const cleared = labels.applied === 'owner' ? 'cleared by owner-approved'
     : labels.applied === 'agent' ? 'cleared by agent-approved, NOT confirmed by the owner' : null;
-  const gateReasonText = reason === 'clearing_label_required' && risk.volumeEscalated
-    ? 'diff volume exceeded; needs owner-approved or agent-approved'
-    : (GATE_TEXT[reason] || REVIEW_TEXT[reason] || reason);
+  const ownerRequiredText = risk.volumeEscalated
+    ? 'diff volume exceeded; needs owner-approved'
+    : 'needs owner-approved';
+  const gateReasonText = reason === 'clearing_label_required' && needsOwnerOnly
+    ? ownerRequiredText
+    : reason === 'clearing_label_required' && risk.volumeEscalated
+      ? 'diff volume exceeded; needs owner-approved or agent-approved'
+      : (GATE_TEXT[reason] || REVIEW_TEXT[reason] || reason);
   const advisory = review.reason === 'review_advisory'
     ? `advisory findings (${Object.keys(SEVERITY_LEVELS).find(key => SEVERITY_LEVELS[key] === review.severity)})`
     : null;
