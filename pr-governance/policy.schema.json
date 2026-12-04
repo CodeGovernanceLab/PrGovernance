@@ -188,6 +188,10 @@
     "require_clearing_label_on_r2": {
       "type": "boolean",
       "description": "Whether R2 changes require an owner-approved or agent-approved clearing label. Set to false on relaxed repositories to allow AI-reviewed R2 merges without manual labels. Defaults to true."
+    },
+    "require_owner_approval_on_r2": {
+      "type": "boolean",
+      "description": "When true (strict repositories), R2 changes require owner-approved specifically and reject agent-approved alone. Defaults to false."
     }
   }
 }

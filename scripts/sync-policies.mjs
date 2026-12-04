@@ -17,7 +17,7 @@ const POLICY = '.github/governance/policy.json';
 const BRANCH = 'chore/policy-tier';
 
 // The fields this script owns. Anything else in a policy file is left alone.
-export const FIELDS = ['blocking_severity', 'block_unresolved_threads', 'require_clearing_label_on_r2'];
+export const FIELDS = ['blocking_severity', 'block_unresolved_threads', 'require_clearing_label_on_r2', 'require_owner_approval_on_r2'];
 
 export function applyTier(policy, tier) {
   const next = { ...policy };
@@ -119,8 +119,9 @@ function main(argv) {
         '## AI assistance', '', 'DeepSeek Harness prepared the policy change and this body.', '',
         '## What changed', '',
         `\`${POLICY}\` now sets \`blocking_severity: ${tier.blocking_severity}\`,`,
-        `\`block_unresolved_threads: ${tier.block_unresolved_threads}\`, and`,
-        `\`require_clearing_label_on_r2: ${tier.require_clearing_label_on_r2}\`.`, '',
+        `\`block_unresolved_threads: ${tier.block_unresolved_threads}\`,`,
+        `\`require_clearing_label_on_r2: ${tier.require_clearing_label_on_r2}\`, and`,
+        `\`require_owner_approval_on_r2: ${tier.require_owner_approval_on_r2}\`.`, '',
         '## How verified', '',
         'The fields are validated by the gate schema; the action validates the policy at',
         'load time, and this change touches no other field.', '',
