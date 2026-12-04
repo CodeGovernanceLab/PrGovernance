@@ -288,6 +288,7 @@ const MANIFEST = new RegExp('(^|/)(dockerfile(?:\\..*)?|docker-compose[^/]*|comp
 const LOCKFILE_OR_PROSE = /(?:^|\/)(?:package-lock\.json|uv\.lock|poetry\.lock|yarn\.lock|pnpm-lock\.yaml|cargo\.lock|gemfile\.lock)$|\.(?:md|txt|rst)$/i;
 const FIXTURE_PATH = /(?:^|\/)fixtures(?:\/|$)/i;
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|spec)(?:\/|$)|(?:\.|_)(?:test|spec)\.[^/]+$/i;
+const TEST_SKIP_DIRECTIVE = /\b(?:unittest\.skip(?:If|Unless)?|pytest\.mark\.(?:skip|skipif|xfail)|(?:test|it|describe)\.skip|skipTest\s*\()/;
 const DEFAULT_MAX_R1_DIFF_LINES = 500;
 const GOVERNANCE_SCRIPT = /^scripts\/[^/]*(?:check|verify|validate|hygiene|lint)[^/]*\.(?:py|sh|js|cjs|mjs|ts)$/;
 const SECRET_MATERIAL = /\.(?:tf|tfvars|pem|key|p12|pfx)$/;
@@ -374,6 +375,9 @@ function classify(files, expected, policy, options = {}) {
       || changed.some(line => /[`~<>\[\]{}\\$]|^\s{4}|(?:https?:|javascript:|\b(?:curl|wget|npm|python|sudo|bash)\b)/i.test(line)))) fileTier = 'R1';
     if (paths.some(path => /\.(?:md|txt)$/.test(path))
       && changed.some(line => /\b(?:auth|iam|secret|credential|permission|trading|orders?|strategy|deploy|workflow|owner-approved)\b|认证|授权|凭据|交易|下单|部署/i.test(line))) fileTier = 'R2';
+    // Adding test-skipping directives in test files escalates to R2 so test weakening cannot silently merge.
+    const added = lines.filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1));
+    if (TEST_PATH.test(file.filename) && added.some(line => TEST_SKIP_DIRECTIVE.test(line))) fileTier = 'R2';
     // A verified Dependabot update inside an allowlisted workflow is nothing but
     // a repin, so it may merge without a clearing label. Everything else in a
     // workflow definition still needs one.
