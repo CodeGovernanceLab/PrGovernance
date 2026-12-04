@@ -431,9 +431,10 @@ function writeSummary(core, entries) {
   summary.write?.();
 }
 
-async function run({ github, context, core, policy, policySha, policyCommit, defaultBranch, now }) {
+async function run({ github, context, core, policy, policySha, policyCommit, defaultBranch, now, policyProblem }) {
   const stamp = Number.isFinite(now) ? now : Math.floor(Date.now() / 1000);
   const mode = gate.MODES.includes(policy?.mode) ? policy.mode : 'enforce';
+  const unavailable = typeof policyProblem === 'string' && policyProblem ? policyProblem : 'policy unavailable';
   const isSweep = context.eventName === 'schedule' || context.eventName === 'push';
   const targets = await selectTargets(github, context, defaultBranch);
   const outcomes = [];
@@ -442,8 +443,8 @@ async function run({ github, context, core, policy, policySha, policyCommit, def
   for (const number of targets) {
     if (!policy) {
       // Policy is read from the trusted base; without it nothing can be claimed.
-      failures.push({ number, message: 'policy unavailable' });
-      evaluationErrors.push({ number, message: 'policy unavailable' });
+      failures.push({ number, message: unavailable });
+      evaluationErrors.push({ number, message: unavailable });
       await publishUnavailable({ github, context, core, number, mode });
       continue;
     }

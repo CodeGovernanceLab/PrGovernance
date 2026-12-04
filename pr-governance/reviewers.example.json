@@ -1,14 +1,14 @@
 [
   {
-    "provider": "codex",
-    "app_id": 1144995,
-    "user_id": 199175422,
-    "login": "chatgpt-codex-connector[bot]"
+    "provider": "opencode",
+    "app_id": 100001,
+    "user_id": 1000001,
+    "login": "opencode-reviewer[bot]"
   },
   {
-    "provider": "claude",
-    "app_id": 1236702,
-    "user_id": 209825114,
-    "login": "claude[bot]"
+    "provider": "deepseek",
+    "app_id": 100002,
+    "user_id": 1000002,
+    "login": "deepseek-reviewer[bot]"
   }
 ]

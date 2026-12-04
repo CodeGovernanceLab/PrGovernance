@@ -25,20 +25,29 @@ test('digest is stable under key order and exposes no undefined leaves', () => {
   assert.equal(gate.canonical({ z: 1, y: 'two' }), '{"y":"two","z":1}');
 });
 
-test('the shipped default policy validates', () => {
+test('the shipped default policy validates once a reviewer is configured', () => {
   const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'policy.default.json'), 'utf8'));
-  assert.deepEqual(gate.validatePolicy(shipped), shipped);
   assert.equal(shipped.version, 'pr-governance/v3');
   assert.equal(shipped.mode, 'enforce');
-  assert.equal(shipped.reviewer.provider, 'codex');
+  assert.equal(shipped.reviewer, undefined);
   assert.equal(shipped.reviewers, undefined);
-  assert.equal(shipped.review_routing.dispatch_mentions[0], '@codex review');
+  assert.deepEqual(shipped.review_routing.dispatch_mentions, ['@claude review']);
+  const reviewer = { provider: 'claude', app_id: 2, user_id: 202, login: 'reviewer[bot]' };
+  const configured = { ...shipped, reviewer };
+  assert.deepEqual(gate.validatePolicy(configured), configured);
+});
+
+test('a policy without reviewer or reviewers fails closed and names the variable', () => {
+  const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'policy.default.json'), 'utf8'));
+  assert.throws(() => gate.validatePolicy(shipped), /GOVERNANCE_REVIEWERS_JSON/);
+  assert.throws(() => gate.validatePolicy({ ...shipped, reviewers: [] }), /GOVERNANCE_REVIEWERS_JSON/);
 });
 
 test('the owner is optional and resolved from protected variables', () => {
   const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'policy.default.json'), 'utf8'));
   assert.equal(shipped.owner, undefined);
-  const withOwner = { ...shipped, owner: { user_id: 101, login: 'synthetic-owner' } };
+  const reviewer = { provider: 'claude', app_id: 2, user_id: 202, login: 'reviewer[bot]' };
+  const withOwner = { ...shipped, reviewer, owner: { user_id: 101, login: 'synthetic-owner' } };
   assert.deepEqual(gate.validatePolicy(withOwner), withOwner);
 });
 
@@ -47,10 +56,10 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
   assert.equal(schema.$id, 'pr-governance/v3');
   assert.equal(schema.additionalProperties, false);
   const declared = Object.keys(schema.properties).sort();
-  const validated = ['version', 'mode', 'reviewer', 'r0_paths', 'r2_paths',
+  const validated = ['version', 'mode', 'r0_paths', 'r2_paths',
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
-  assert.deepEqual(declared, [...validated, 'owner', 'reviewers', 'review_routing', 'max_r1_diff_lines',
-    'blocking_severity', 'block_unresolved_threads'].sort());
+  assert.deepEqual(declared, [...validated, 'owner', 'reviewer', 'reviewers', 'review_routing',
+    'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
   assert.deepEqual(schema.properties.reviewer.required.sort(), ['app_id', 'login', 'provider', 'user_id']);

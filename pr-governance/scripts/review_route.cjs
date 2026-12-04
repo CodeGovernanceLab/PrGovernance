@@ -1,15 +1,14 @@
 'use strict';
 
-// Subscription reviewers are Codex and Claude. Each is on only when its flag
-// says so. An empty flag keeps the historical default: Codex on, Claude off.
-// When neither is on, or every enabled reviewer has reported a quota failure,
-// the review is the DeepSeek API. Cursor and Bugbot are not part of this route.
+// Claude is the only subscription reviewer. CLAUDE_REVIEW_ENABLED turns it on
+// and defaults to off. CODEX_REVIEW_ENABLED is ignored: Codex is no longer
+// routed. When Claude is off, or it has reported a quota failure, the review is
+// the DeepSeek API. Cursor and Bugbot are not part of this route.
 
 const ON = new Set(['1', 'true', 'yes', 'on']);
 const OFF = new Set(['0', 'false', 'no', 'off']);
 const AUTO = new Set(['auto']);
 const MENTION = {
-  codex: '@codex review',
   claude: '@claude review',
 };
 
@@ -24,20 +23,16 @@ function flagEnabled(value, fallback) {
 }
 
 function flagsFromEnv(env) {
-  const codex = flagEnabled(env.CODEX_REVIEW_ENABLED, true);
   const claude = flagEnabled(env.CLAUDE_REVIEW_ENABLED, false);
   return {
-    codexMode: codex,
     claudeMode: claude,
-    codexEnabled: codex === 'auto' ? true : codex,
     claudeEnabled: claude === 'auto' ? true : claude,
   };
 }
 
-function selectReviewRoute({ codexEnabled, claudeEnabled, quotaProviders = [] }) {
+function selectReviewRoute({ claudeEnabled, quotaProviders = [] }) {
   const blocked = new Set(quotaProviders);
   const providers = [];
-  if (codexEnabled && !blocked.has('codex')) providers.push('codex');
   if (claudeEnabled && !blocked.has('claude')) providers.push('claude');
   if (!providers.length) {
     return { kind: 'deepseek', providers: ['deepseek'], mentions: [] };

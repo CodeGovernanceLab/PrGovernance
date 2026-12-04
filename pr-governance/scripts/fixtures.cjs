@@ -1,8 +1,8 @@
 'use strict';
 
 // Synthetic fixtures shared by the test suites. Every identifier is either a
-// documented public constant from policy.default.json or an obviously fake one;
-// no real credential, comment body or personal data appears here.
+// documented public constant or an obviously fake one; no real credential,
+// comment body or personal data appears here.
 
 const policy = require('../policy.default.json');
 
@@ -18,9 +18,10 @@ const at = (offsetSeconds) => new Date((NOW + offsetSeconds) * 1000).toISOString
 
 function fixture(options = {}) {
   const clone = structuredClone(policy);
-  // The shipped policy leaves the owner to protected variables, so fixtures
-  // inject a synthetic one for the label and digest assertions.
+  // The shipped policy leaves the owner and reviewer to protected variables, so
+  // fixtures inject synthetic identities for the evidence and digest assertions.
   clone.owner ??= { user_id: 101, login: 'synthetic-owner' };
+  clone.reviewer ??= { provider: 'claude', app_id: 2, user_id: 202, login: 'reviewer[bot]' };
   if (options.policy) options.policy(clone);
   const files = options.files || [{
     filename: options.path || 'src/view.js',
