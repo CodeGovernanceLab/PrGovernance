@@ -33,6 +33,10 @@ export function isPinAtLeast(pinnedSha, minSha, compareStatus = '') {
   return compareStatus === 'ahead' || compareStatus === 'identical';
 }
 
+export function findOpenPolicyPr(openPulls, branch = BRANCH) {
+  return (Array.isArray(openPulls) ? openPulls : []).find(pr => pr?.head?.ref === branch) || null;
+}
+
 export function applyTier(policy, tier) {
   const next = { ...policy };
   for (const field of FIELDS) {
@@ -134,6 +138,18 @@ function main(argv) {
       }
     }
     const next = applyTier(policy, tier);
+    let existing = null;
+    try {
+      const pulls = retry(() => api(`repos/${repo}/pulls?state=open&head=${repo.split('/')[0]}:${BRANCH}`));
+      existing = findOpenPolicyPr(pulls);
+    } catch {
+      existing = null;
+    }
+    if (existing) {
+      console.log(`${repo}: skipped (open PR #${existing.number} on ${BRANCH})`);
+      skipped += 1;
+      continue;
+    }
     if (dryRun) {
       console.log(`${repo}: would set ${JSON.stringify(tier)} (${tierName})`);
       opened += 1;
