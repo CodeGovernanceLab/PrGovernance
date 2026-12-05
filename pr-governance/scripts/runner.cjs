@@ -62,6 +62,51 @@ async function verifiedBinaryDeletion(github, repo, pr, file, lines) {
     && evidence.newFile === null;
 }
 
+const isBinaryBlob = blob => blob?.__typename === 'Blob'
+  && (blob.isBinary === true || (blob.isBinary === null && blob.isTruncated === true));
+
+// An added or modified binary has no text hunk either. Accept it only when the
+// comparison header, the index line and both Git objects agree: the head blob is
+// the file GitHub reported, it is binary, and the base side is the binary named
+// by the index line (modified) or absent (added). Anything else fails closed.
+async function verifiedBinaryChange(github, repo, pr, file, lines) {
+  if (!['added', 'modified'].includes(file.status) || file.previous_filename != null || file.patch != null
+    || file.additions !== 0 || file.deletions !== 0 || !gate.isSha(file.sha)) return false;
+  const name = file.filename;
+  let oldPrefix = null;
+  let index;
+  if (file.status === 'added') {
+    if (lines.length !== 4 || !/^new file mode 100(?:644|755)$/.test(lines[1])
+      || lines[3] !== `Binary files /dev/null and b/${name} differ`) return false;
+    index = /^index 0{7,40}\.\.([0-9a-f]{7,40})$/.exec(lines[2]);
+  } else {
+    if (lines.length !== 3 || lines[2] !== `Binary files a/${name} and b/${name} differ`) return false;
+    index = /^index ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40}) 100(?:644|755)$/.exec(lines[1]);
+    if (index) oldPrefix = index[1];
+  }
+  const newPrefix = index && index[index.length - 1];
+  if (!newPrefix || /^0+$/.test(newPrefix) || !file.sha.startsWith(newPrefix)) return false;
+
+  const base = pr.base.sha;
+  const head = pr.head.sha;
+  const data = await github.graphql(`query($owner:String!,$repo:String!,$base:GitObjectID!,$head:GitObjectID!,
+      $basePath:String!,$headPath:String!) {
+    repository(owner:$owner,name:$repo) {
+      baseCommit: object(oid:$base) { __typename oid }
+      headCommit: object(oid:$head) { __typename oid }
+      oldFile: object(expression:$basePath) { __typename oid ... on Blob { isBinary isTruncated } }
+      newFile: object(expression:$headPath) { __typename oid ... on Blob { isBinary isTruncated } }
+    }
+  }`, { ...repo, base, head, basePath: `${base}:${name}`, headPath: `${head}:${name}` });
+  const evidence = data?.repository;
+  if (evidence?.baseCommit?.__typename !== 'Commit' || evidence.baseCommit.oid !== base
+    || evidence.headCommit?.__typename !== 'Commit' || evidence.headCommit.oid !== head
+    || !isBinaryBlob(evidence.newFile) || evidence.newFile.oid !== file.sha) return false;
+  if (file.status === 'added') return evidence.oldFile === null;
+  return isBinaryBlob(evidence.oldFile) && evidence.oldFile.oid.startsWith(oldPrefix)
+    && evidence.oldFile.oid !== file.sha;
+}
+
 // Recover large text hunks from the immutable comparison. A binary deletion
 // has no hunk, so require Git object evidence before retaining its diff lines.
 // Unknown or ambiguous differences fail closed without executing PR code.
@@ -84,7 +129,8 @@ async function completePatches(github, repo, pr, files) {
     if (matches.length !== 1) throw invalid();
     const lines = matches[0].replace(/\n$/, '').split('\n');
     const start = lines.findIndex(line => /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line));
-    if (start < 0 && !await verifiedBinaryDeletion(github, repo, pr, file, lines)) throw invalid();
+    if (start < 0 && !await verifiedBinaryDeletion(github, repo, pr, file, lines)
+      && !await verifiedBinaryChange(github, repo, pr, file, lines)) throw invalid();
     const patch = lines.slice(start < 0 ? 1 : start).join('\n');
     if (!gate.completePatch({ ...file, patch })) throw invalid();
     recovered.set(file.filename, patch);

@@ -698,6 +698,69 @@ for (const [name, mutate] of [
   assert.ok(setup.m.statuses.length === 3 && setup.m.statuses.every(status => status.state === 'error'));
 });
 
+function binaryChange(status = 'modified', filename = 'site-icons/example/icon-192.png') {
+  const file = { filename, status, sha: 'b'.repeat(40), additions: 0, deletions: 0 };
+  const m = mock(receiptMarker(fixture({ files: [file] })));
+  const diff = status === 'added'
+    ? `diff --git a/${filename} b/${filename}\nnew file mode 100644\n`
+      + `index 000000000..${file.sha.slice(0, 9)}\nBinary files /dev/null and b/${filename} differ\n`
+    : `diff --git a/${filename} b/${filename}\n`
+      + `index ${'a'.repeat(9)}..${file.sha.slice(0, 9)} 100644\nBinary files a/${filename} and b/${filename} differ\n`;
+  const repository = {
+    baseCommit: { __typename: 'Commit', oid: BASE },
+    headCommit: { __typename: 'Commit', oid: HEAD },
+    oldFile: status === 'added' ? null : { __typename: 'Blob', oid: 'a'.repeat(40), isBinary: true },
+    newFile: { __typename: 'Blob', oid: file.sha, isBinary: true },
+  };
+  const readThreads = m.github.graphql;
+  m.github.graphql = async (query, params) => {
+    if (!query.includes('oldFile:')) return readThreads(query, params);
+    return { repository };
+  };
+  m.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: diff });
+  return { m, repository, diff };
+}
+
+for (const status of ['added', 'modified']) {
+  test(`an immutable comparison and both Git objects prove a ${status} binary`, async () => {
+    const { m } = binaryChange(status);
+    await runMock(m);
+    assert.equal(m.failures.length, 0);
+    assert.deepEqual(states(m), [['pr-template', 'success'], ['ai-review', 'success'], ['risk-gate', 'success']]);
+  });
+}
+
+test('a truncated large binary head blob with null isBinary still proves a modified binary', async () => {
+  const { m, repository } = binaryChange('modified');
+  repository.newFile.isBinary = null;
+  repository.newFile.isTruncated = true;
+  await runMock(m);
+  assert.equal(m.failures.length, 0);
+});
+
+for (const [name, mutate, status = 'modified'] of [
+  ['a text head blob', ({ repository }) => { repository.newFile.isBinary = false; }],
+  ['a wrong head blob', ({ repository }) => { repository.newFile.oid = 'c'.repeat(40); }],
+  ['a missing head blob', ({ repository }) => { repository.newFile = null; }],
+  ['a text base blob', ({ repository }) => { repository.oldFile.isBinary = false; }],
+  ['a base blob outside the index line', ({ repository }) => { repository.oldFile.oid = 'e'.repeat(40); }],
+  ['an added file that already exists at base', ({ repository }) => {
+    repository.oldFile = { __typename: 'Blob', oid: 'a'.repeat(40), isBinary: true };
+  }, 'added'],
+  ['a wrong index line', ({ m, diff }) => {
+    m.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: diff.replace('bbbbbbbbb', 'eeeeeeeee') });
+  }],
+  ['a reported text change', ({ m }) => { m.state.files[0].additions = 1; }],
+  ['an unconfirmed head commit', ({ repository }) => { repository.headCommit = null; }],
+  ['a renamed binary', ({ m }) => { m.state.files[0].previous_filename = 'old/icon.png'; }],
+]) test(`a claimed binary change with ${name} fails closed`, async () => {
+  const setup = binaryChange(status);
+  mutate(setup);
+  const result = await runMock(setup.m);
+  assert.equal(result.failures[0].message, 'DIFF_EVIDENCE_INVALID');
+  assert.ok(setup.m.statuses.length === 3 && setup.m.statuses.every(state => state.state === 'error'));
+});
+
 test('a stale base with an omitted patch gets its explicit blocking verdict', async () => {
   const { m } = missingPatch();
   m.state.pull.base.sha = 'e'.repeat(40);
