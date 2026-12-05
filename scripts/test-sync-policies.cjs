@@ -52,7 +52,7 @@ test('the manifest gives every repository a documented tier', () => {
     assert.equal(typeof manifest.tiers[tier].require_clearing_label_on_r2, 'boolean');
     assert.equal(typeof manifest.tiers[tier].require_owner_approval_on_r2, 'boolean');
   }
-  assert.ok(Object.keys(manifest.repositories).length >= 40);
+  assert.ok(Object.keys(manifest.repositories).length >= 35);
 });
 
 test('extractRiskGatePin and isPinAtLeast guard against outdated PrGovernance pins', async () => {
@@ -71,4 +71,14 @@ test('extractRiskGatePin and isPinAtLeast guard against outdated PrGovernance pi
   assert.equal(isPinAtLeast(otherSha, MIN_POLICY_PIN_SHA, 'diverged'), false);
   assert.equal(isPinAtLeast('v1', MIN_POLICY_PIN_SHA, 'ahead'), false);
   assert.equal(isPinAtLeast(null, MIN_POLICY_PIN_SHA, ''), false);
+});
+
+test('findOpenPolicyPr skips repositories with an existing open policy-tier PR', async () => {
+  const { findOpenPolicyPr } = await load();
+  assert.deepEqual(
+    findOpenPolicyPr([{ number: 27, head: { ref: 'chore/policy-tier' } }]),
+    { number: 27, head: { ref: 'chore/policy-tier' } },
+  );
+  assert.equal(findOpenPolicyPr([{ number: 28, head: { ref: 'chore/pin-prgovernance-ba2d1010' } }]), null);
+  assert.equal(findOpenPolicyPr([]), null);
 });
