@@ -310,12 +310,12 @@ test('template detection accepts English and Chinese headings', () => {
 
 test('a mild finding is advisory and does not block the gate', () => {
   const f = receiptMarker(fixture(), { unresolved_findings: true });
-  f.snapshot.comments.at(-1).body += '\n#### Findings\n- **[MEDIUM]** src/view.js: confirm the range\n';
+  f.snapshot.comments.at(-1).body += '\n#### Findings\n- **[LOW]** src/view.js: confirm the range\n';
   const result = evaluate(f);
   assert.equal(result.review.reason, 'review_advisory');
   assert.equal(result.allowed, true);
   assert.equal(result.statuses.find(status => status.context === 'risk-gate').description,
-    'R1: advisory findings (P2)');
+    'R1: advisory findings (P3)');
 });
 
 test('a partial or expired review never becomes advisory', () => {
@@ -343,10 +343,12 @@ test('a marker that understates a severe body finding still blocks', () => {
   assert.equal(evaluate(f).review.reason, 'review_findings');
 });
 
-test('a severe finding still blocks', () => {
-  const f = receiptMarker(fixture(), { unresolved_findings: true });
-  f.snapshot.comments.at(-1).body += '\n- **[HIGH]** src/view.js: drops the lock\n';
-  assert.equal(evaluate(f).review.reason, 'review_findings');
+test('a medium or higher finding blocks by default', () => {
+  for (const label of ['MEDIUM', 'HIGH', 'CRITICAL']) {
+    const f = receiptMarker(fixture(), { unresolved_findings: true });
+    f.snapshot.comments.at(-1).body += `\n- **[${label}]** src/view.js: drops the lock\n`;
+    assert.equal(evaluate(f).review.reason, 'review_findings', label);
+  }
 });
 
 test('structured severity wins over the prose and an absent severity blocks', () => {
@@ -366,10 +368,11 @@ test('the policy threshold moves what blocks', () => {
     f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** src/view.js: confirm the range\n';
     return f;
   };
-  const strict = make();
-  strict.policy.blocking_severity = 'P2';
-  assert.equal(evaluate(strict).review.reason, 'review_findings');
+  assert.equal(evaluate(make()).review.reason, 'review_findings');
   // The value is the least severe level that still blocks.
+  const relaxed = make();
+  relaxed.policy.blocking_severity = 'P1';
+  assert.equal(evaluate(relaxed).review.reason, 'review_advisory');
   const loose = make();
   loose.policy.blocking_severity = 'P0';
   assert.equal(evaluate(loose).review.reason, 'review_advisory');

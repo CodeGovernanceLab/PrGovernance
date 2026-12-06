@@ -32,10 +32,10 @@ const ROUTING_FIELDS = ['dispatch_mentions'];
 const COMPLETE_COVERAGE = ['complete', 'completed', 'full', 'reported_complete', 'all'];
 const DEPENDABOT = 'dependabot[bot]';
 // Lower index is more severe. `blocking_severity` names the mildest level that
-// still blocks, so P1 blocks P0 and P1 while P2 and P3 stay advisory.
+// still blocks, so P2 blocks P0, P1 and P2 while P3 stays advisory.
 const SEVERITY_LEVELS = { P0: 0, CRITICAL: 0, P1: 1, HIGH: 1, P2: 2, MEDIUM: 2, P3: 3, LOW: 3 };
 const BLOCKING_LEVELS = ['P0', 'P1', 'P2', 'P3'];
-const DEFAULT_BLOCKING_SEVERITY = 'P1';
+const DEFAULT_BLOCKING_SEVERITY = 'P2';
 const CLEARING_LABELS = ['owner-approved', 'agent-approved'];
 
 const assert = (condition, message) => { if (!condition) throw new Error(message); };

@@ -187,7 +187,9 @@ trusted copy.
   `governance/policy.json` opts into single-AI-receipt review across the listed
   providers (`chatgpt-codex-connector[bot]`, `claude[bot]`, or `cursor[bot]`)
   with author-matched `ai-review-receipt:v1`, explicit complete coverage on
-  receipt markers, and no unresolved findings on the current head.
+  receipt markers, and no unresolved blocking findings on the current head
+  (default `blocking_severity` is `P2`: `P0`/`CRITICAL`, `P1`/`HIGH`, and
+  `P2`/`MEDIUM` block; `P3`/`LOW` stays advisory).
 - If `governance/policy.json` is not on the repository default branch yet,
   `merge_gate.py --pr <number>` refuses instead of falling back to the pull
   request head. Pass an out-of-band trusted `--policy-file <path>` (outside the
