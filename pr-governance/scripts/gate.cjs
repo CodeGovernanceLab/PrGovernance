@@ -645,9 +645,14 @@ function reviewerEvidence(snapshot, policy, now) {
   // targeted this head yet, fall back to the newest overall verdict (stale).
   const onHead = latestByReviewer.filter(item => item.commit_sha === snapshot.pr.head.sha || item.reason === 'review_malformed');
   if (!onHead.length) return latestByReviewer[0];
-  const failures = onHead.filter(item => item.state === 'failure');
-  if (failures.length) {
-    failures.sort((left, right) => {
+  // Substantive failures (blocking findings, partial coverage, malformed or
+  // unknown findings) always win over another provider's clean receipt so a
+  // second reviewer can never erase a reported problem.
+  const substantiveFailures = onHead.filter(
+    item => item.state === 'failure' && item.reason !== 'review_expired',
+  );
+  if (substantiveFailures.length) {
+    substantiveFailures.sort((left, right) => {
       const leftRank = left.reason === 'review_findings' ? 0 : 1;
       const rightRank = right.reason === 'review_findings' ? 0 : 1;
       if (leftRank !== rightRank) return leftRank - rightRank;
@@ -655,15 +660,22 @@ function reviewerEvidence(snapshot, policy, now) {
       const rightSev = Number.isInteger(right.severity) ? right.severity : 99;
       return leftSev - rightSev;
     });
-    return failures[0];
+    return substantiveFailures[0];
   }
-  const pending = onHead.find(item => item.state === 'pending');
-  if (pending) return pending;
-  const advisory = onHead
-    .filter(item => item.reason === 'review_advisory')
-    .sort((left, right) => (Number.isInteger(left.severity) ? left.severity : 99)
-      - (Number.isInteger(right.severity) ? right.severity : 99));
-  return advisory[0] || onHead[0];
+  // A fresh completed clean/advisory verdict from a fallback reviewer unblocks
+  // a stalled/crashed running marker or an expired receipt from another
+  // provider on the same head.
+  const successes = onHead.filter(item => item.state === 'success');
+  if (successes.length) {
+    const advisory = successes
+      .filter(item => item.reason === 'review_advisory')
+      .sort((left, right) => (Number.isInteger(left.severity) ? left.severity : 99)
+        - (Number.isInteger(right.severity) ? right.severity : 99));
+    return advisory[0] || successes[0];
+  }
+  const expired = onHead.find(item => item.reason === 'review_expired');
+  if (expired) return expired;
+  return onHead[0];
 }
 
 function unresolvedReviewerThreads(snapshot, policy) {

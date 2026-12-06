@@ -237,6 +237,54 @@ class InitRepoAndAuditTests(unittest.TestCase):
         self.assertIn("secret scanning disabled", finding.issues)
         self.assertIn("secret scanning push protection disabled", finding.issues)
 
+    def test_audit_namespace_recognizes_rulesets_and_fail_on_findings_exit_code(self):
+        import base64
+        import subprocess
+        from unittest import mock
+        from scripts import org_audit
+
+        sha = "b" * 40
+        wf_b64 = base64.b64encode(f"uses: CodeGovernanceLab/PrGovernance/pr-governance@{sha}\n".encode()).decode()
+
+        def fake_runner(cmd, **_kw):
+            joined = " ".join(cmd)
+            if "repo list" in joined:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([{
+                    "name": "RuleOnly", "isArchived": False, "visibility": "PUBLIC",
+                    "defaultBranchRef": {"name": "main"},
+                }]), "")
+            if "/git/trees/main" in joined:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"tree": [
+                    {"path": "AGENTS.md", "type": "blob", "size": 10},
+                    {"path": "CLAUDE.md", "type": "blob", "size": 10},
+                    {"path": ".github/workflows/risk-gate.yml", "type": "blob", "size": 50},
+                ]}), "")
+            if "/branches/main/protection" in joined:
+                return subprocess.CompletedProcess(cmd, 1, "", "gh: Branch not protected (HTTP 404)")
+            if "/rules/branches/main" in joined:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([{"type": "required_status_checks"}]), "")
+            if "/contents/.github/workflows/risk-gate.yml" in joined:
+                return subprocess.CompletedProcess(cmd, 0, wf_b64 + "\n", "")
+            if "/actions/workflows" in joined:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([{"workflows": []}]), "")
+            if "/code-scanning/alerts" in joined:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([[]]), "")
+            if joined.endswith("api repos/CodeGovernanceLab/RuleOnly"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "security_and_analysis": {
+                        "secret_scanning": {"status": "enabled"},
+                        "secret_scanning_push_protection": {"status": "enabled"},
+                    }
+                }), "")
+            return subprocess.CompletedProcess(cmd, 1, "", "not found")
+
+        findings = org_audit.audit_namespace("CodeGovernanceLab", sha, runner=fake_runner)
+        self.assertEqual(findings, [])
+
+        with mock.patch.object(org_audit, "audit_namespace", return_value=[org_audit.RepoFinding("o/r", ("drift",))]):
+            self.assertEqual(org_audit.main(["--owners", "o", "--canonical-sha", sha]), 0)
+            self.assertEqual(org_audit.main(["--owners", "o", "--canonical-sha", sha, "--fail-on-findings"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

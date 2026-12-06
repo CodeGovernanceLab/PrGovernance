@@ -248,14 +248,18 @@ def audit_namespace(
             else:
                 has_bp = None
 
-        _, repo_meta = _gh_json_status(["api", f"repos/{slug}"], runner)
-        sec = (repo_meta.get("security_and_analysis") or {}) if isinstance(repo_meta, dict) else {}
+        meta_rc, repo_meta = _gh_json_status(["api", f"repos/{slug}"], runner)
+        sec = (repo_meta.get("security_and_analysis") or {}) if (meta_rc == 0 and isinstance(repo_meta, dict)) else {}
         ss_enabled: bool | None = None
         pp_enabled: bool | None = None
-        if isinstance(sec.get("secret_scanning"), dict):
-            ss_enabled = sec["secret_scanning"].get("status") == "enabled"
-        if isinstance(sec.get("secret_scanning_push_protection"), dict):
-            pp_enabled = sec["secret_scanning_push_protection"].get("status") == "enabled"
+        extra_issues: list[str] = []
+        if meta_rc != 0:
+            extra_issues.append(f"repository metadata unreadable (rc={meta_rc})")
+        else:
+            if isinstance(sec.get("secret_scanning"), dict):
+                ss_enabled = sec["secret_scanning"].get("status") == "enabled"
+            if isinstance(sec.get("secret_scanning_push_protection"), dict):
+                pp_enabled = sec["secret_scanning_push_protection"].get("status") == "enabled"
 
         pinned_shas: list[str] = []
         for wf_path in (".github/workflows/risk-gate.yml", ".github/workflows/gitleaks.yml", ".github/workflows/engineering-governance.yml"):
@@ -267,7 +271,7 @@ def audit_namespace(
 
         oversized = [(p, sz) for p, sz in paths.items() if p.endswith((".py", ".ts", ".js", ".vue", ".java")) and sz >= 40960]
         code_file_count, has_arch_guardrail = _count_code_files_and_guardrail(paths)
-        schedule_issues = _scheduled_workflow_issues(slug, runner)
+        schedule_issues = (*_scheduled_workflow_issues(slug, runner), *extra_issues)
         high_alerts = _open_high_alerts(slug, runner)
         finding = evaluate_repo_snapshot(
             repo=slug,

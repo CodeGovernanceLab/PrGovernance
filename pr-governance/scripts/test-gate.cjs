@@ -751,6 +751,50 @@ test('multi-provider review: clean receipt from second provider cannot erase blo
   assert.equal(passed.allowed, true);
   assert.equal(passed.review.state, 'success');
   assert.equal(passed.review.provider, 'deepseek');
+
+  // Crashed running marker from primary does not block fresh completed fallback on the same head.
+  const runningFailover = fixture();
+  runningFailover.policy.reviewers = [runningFailover.policy.reviewer, deepseek];
+  rawComment(runningFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'opencode', commit_sha: HEAD, status: 'in_progress', coverage: 'complete', unresolved_findings: false },
+  })} -->`, {
+    id: 301,
+    updated_at: '2026-12-06T09:50:00Z',
+    user: { id: runningFailover.policy.reviewer.user_id, login: runningFailover.policy.reviewer.login, type: 'Bot' },
+  });
+  rawComment(runningFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->`, {
+    id: 302,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: deepseek.user_id, login: deepseek.login, type: 'Bot' },
+  });
+  const runningPassed = evaluate(runningFailover);
+  assert.equal(runningPassed.allowed, true);
+  assert.equal(runningPassed.review.state, 'success');
+  assert.equal(runningPassed.review.provider, 'deepseek');
+
+  // Expired receipt from primary does not block fresh completed fallback on the same head.
+  const expiredFailover = fixture();
+  expiredFailover.policy.reviewers = [expiredFailover.policy.reviewer, deepseek];
+  rawComment(expiredFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'opencode', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->`, {
+    id: 401,
+    updated_at: '2020-01-01T00:00:00Z',
+    user: { id: expiredFailover.policy.reviewer.user_id, login: expiredFailover.policy.reviewer.login, type: 'Bot' },
+  });
+  rawComment(expiredFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->`, {
+    id: 402,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: deepseek.user_id, login: deepseek.login, type: 'Bot' },
+  });
+  const expiredPassed = evaluate(expiredFailover);
+  assert.equal(expiredPassed.allowed, true);
+  assert.equal(expiredPassed.review.state, 'success');
+  assert.equal(expiredPassed.review.provider, 'deepseek');
 });
 
 test('verified Dependabot patch/minor non-R2 update is exempt from AI review while major still waits', () => {
