@@ -217,6 +217,26 @@ class InitRepoAndAuditTests(unittest.TestCase):
         )
         self.assertIsNone(large_guarded)
 
+    def test_audit_flags_disabled_secret_scanning_and_push_protection(self):
+        sha = "b" * 40
+        finding = evaluate_repo_snapshot(
+            repo="CodeGovernanceLab/Example",
+            archived=False,
+            visibility="public",
+            has_agents_md=True,
+            has_claude_md=True,
+            has_branch_protection=True,
+            pinned_shas=[sha],
+            canonical_sha=sha,
+            oversized_files=[],
+            secret_scanning_enabled=False,
+            push_protection_enabled=False,
+        )
+        self.assertIsNotNone(finding)
+        assert finding is not None
+        self.assertIn("secret scanning disabled", finding.issues)
+        self.assertIn("secret scanning push protection disabled", finding.issues)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -705,3 +705,81 @@ test('require_owner_approval_on_r2: true rejects agent-approved and requires own
   conflict.policy.require_clearing_label_on_r2 = false;
   assert.throws(() => gate.validatePolicy(conflict.policy), /Conflicting R2 clearing policy flags/);
 });
+
+test('multi-provider review: clean receipt from second provider cannot erase blocking findings from first', () => {
+  const f = fixture();
+  const deepseek = { provider: 'deepseek', app_id: 6076269, user_id: 266000001, login: 'cgl-ai-reviewer[bot]' };
+  f.policy.reviewers = [f.policy.reviewer, deepseek];
+  rawComment(f, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'opencode', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: true },
+  })} -->\n- **[HIGH]** \`src/app.py\`: security bug`, {
+    id: 101,
+    updated_at: '2026-12-06T10:00:00Z',
+    user: { id: f.policy.reviewer.user_id, login: f.policy.reviewer.login, type: 'Bot' },
+  });
+  rawComment(f, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->\nLooks good.`, {
+    id: 102,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: deepseek.user_id, login: deepseek.login, type: 'Bot' },
+  });
+  const blocked = evaluate(f);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.review.state, 'failure');
+  assert.equal(blocked.review.reason, 'review_findings');
+  assert.equal(blocked.review.comment_id, 101);
+
+  // Failover case: primary posted on an OLD commit, fallback reviewed current HEAD cleanly -> passes.
+  const failover = fixture();
+  failover.policy.reviewers = [failover.policy.reviewer, deepseek];
+  rawComment(failover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'opencode', commit_sha: 'b'.repeat(40), status: 'completed', coverage: 'complete', unresolved_findings: true },
+  })} -->\n- **[HIGH]** \`src/app.py\`: old issue`, {
+    id: 201,
+    updated_at: '2026-12-06T09:00:00Z',
+    user: { id: failover.policy.reviewer.user_id, login: failover.policy.reviewer.login, type: 'Bot' },
+  });
+  rawComment(failover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->\nFixed.`, {
+    id: 202,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: deepseek.user_id, login: deepseek.login, type: 'Bot' },
+  });
+  const passed = evaluate(failover);
+  assert.equal(passed.allowed, true);
+  assert.equal(passed.review.state, 'success');
+  assert.equal(passed.review.provider, 'deepseek');
+});
+
+test('verified Dependabot patch/minor non-R2 update is exempt from AI review while major still waits', () => {
+  const makeDep = (subject, semver) => {
+    const f = fixture({ path: 'requirements.txt' });
+    f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
+    f.snapshot.pr.body = 'Bumps foo.';
+    f.snapshot.dependabotPolicy = { files: ['requirements.txt'] };
+    f.snapshot.commits = [{
+      author: { login: 'dependabot[bot]' },
+      committer: { login: 'web-flow' },
+      commit: {
+        message: `${subject}\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:${semver}\n`,
+        verification: { verified: true },
+      },
+    }];
+    f.snapshot.comments = [];
+    return f;
+  };
+  const patchRes = evaluate(makeDep('Bump foo from 1.2.3 to 1.2.4', 'semver-patch'));
+  assert.equal(patchRes.allowed, true);
+  assert.equal(patchRes.review.state, 'success');
+  assert.equal(patchRes.review.reason, 'review_dependabot_exempt');
+
+  const majorRes = evaluate(makeDep('Bump foo from 1.2.3 to 2.0.0', 'semver-major'));
+  assert.equal(majorRes.allowed, false);
+  assert.equal(majorRes.review.state, 'pending');
+
+  const zeroMinorRes = evaluate(makeDep('Bump foo from 0.2.0 to 0.3.0', 'semver-minor'));
+  assert.equal(zeroMinorRes.allowed, false);
+  assert.equal(zeroMinorRes.review.state, 'pending');
+});
