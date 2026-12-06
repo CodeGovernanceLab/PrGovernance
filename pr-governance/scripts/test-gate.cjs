@@ -60,7 +60,7 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
   assert.deepEqual(declared, [...validated, 'owner', 'reviewer', 'reviewers', 'review_routing',
     'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
-    'require_clearing_label_on_r2', 'require_owner_approval_on_r2'].sort());
+    'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
   assert.deepEqual(schema.properties.reviewer.required.sort(), ['app_id', 'login', 'provider', 'user_id']);
@@ -854,4 +854,42 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
   assert.equal(blockedDepRes.allowed, false);
   assert.equal(blockedDepRes.review.state, 'failure');
   assert.equal(blockedDepRes.review.reason, 'review_findings');
+});
+
+test('owner_approval_paths narrows owner-approved to redline paths while keeping core workflow/secret/test-skip redlines', () => {
+  // Non-redline R2 file (config/ui_settings.json) can clear with agent-approved when owner_approval_paths is scoped.
+  const uiSettings = receiptMarker(fixture({ path: 'web/ui_settings.json' }));
+  uiSettings.policy.require_owner_approval_on_r2 = true;
+  uiSettings.policy.owner_approval_paths = ['execution/', 'risk/'];
+  clearRecord(uiSettings, labelEvent(uiSettings, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  const uiRes = evaluate(uiSettings);
+  assert.equal(uiRes.tier, 'R2');
+  assert.equal(uiRes.allowed, true);
+  assert.equal(uiRes.labels.applied, 'agent');
+
+  // Redline path (execution/order_router.py) still rejects agent-approved and requires owner-approved.
+  const execChange = receiptMarker(fixture({ path: 'execution/order_router.py' }));
+  execChange.policy.require_owner_approval_on_r2 = true;
+  execChange.policy.owner_approval_paths = ['execution/', 'risk/'];
+  clearRecord(execChange, labelEvent(execChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  const execRes = evaluate(execChange);
+  assert.equal(execRes.allowed, false);
+  assert.equal(execRes.statuses.find(s => s.context === 'risk-gate').description, 'R2: needs owner-approved');
+
+  // Core workflow path always remains a redline even if not listed in owner_approval_paths.
+  const wfChange = receiptMarker(fixture({ path: '.github/workflows/ci.yml' }));
+  wfChange.policy.require_owner_approval_on_r2 = true;
+  wfChange.policy.owner_approval_paths = ['execution/'];
+  clearRecord(wfChange, labelEvent(wfChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  assert.equal(evaluate(wfChange).allowed, false);
+
+  // Test-skip directive always remains a redline even with scoped owner_approval_paths.
+  const skipChange = receiptMarker(fixture({ path: 'tests/test_app.py' }));
+  skipChange.snapshot.files[0].patch = '@@ -1 +1,2 @@\n+import pytest\n+@pytest.mark.skip(reason="flaky")';
+  skipChange.snapshot.files[0].additions = 2;
+  skipChange.snapshot.files[0].deletions = 0;
+  skipChange.policy.require_owner_approval_on_r2 = true;
+  skipChange.policy.owner_approval_paths = ['execution/'];
+  clearRecord(skipChange, labelEvent(skipChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  assert.equal(evaluate(skipChange).allowed, false);
 });

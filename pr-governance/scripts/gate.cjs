@@ -12,7 +12,7 @@ const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
 const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewer', 'reviewers', 'review_routing',
   'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
-  'require_clearing_label_on_r2', 'require_owner_approval_on_r2'];
+  'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'];
 // A policy file may leave the reviewer identity to protected configuration, so
 // a missing reviewer names every accepted source instead of surfacing as a
 // generic field error. The three legacy variables remain a valid explicit
@@ -240,7 +240,8 @@ function validatePolicy(policy) {
     assert(isPositiveId(policy.owner.user_id), 'Invalid owner user id');
     assert(typeof policy.owner.login === 'string' && policy.owner.login.length > 0, 'Invalid owner login');
   }
-  for (const field of ['r0_paths', 'r2_paths']) {
+  for (const field of ['r0_paths', 'r2_paths', 'owner_approval_paths']) {
+    if (field === 'owner_approval_paths' && policy[field] === undefined) continue;
     const rules = policy[field];
     assert(Array.isArray(rules), `Invalid ${field}`);
     assert(new Set(rules).size === rules.length, `Duplicate rule in ${field}`);
@@ -321,6 +322,14 @@ function pathTier(path, policy) {
 
 const isWorkflowPath = path => path.startsWith('.github/workflows/');
 
+function isCoreOwnerPath(path) {
+  const lowered = path.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  return lowered.startsWith('.github/workflows/')
+    || lowered.startsWith('.github/governance/')
+    || /(^|\/)(codeowners|\.env(?:[._-](?!(?:example|sample|template)$).*)?)$/.test(lowered)
+    || SECRET_MATERIAL.test(lowered);
+}
+
 // A Dependabot repin keeps the action and changes only its ref. Swapping in a
 // different action is a different change and takes the normal tier.
 function actionRepinTargets(file) {
@@ -364,6 +373,8 @@ function classify(files, expected, policy, options = {}) {
   const rules = [];
   let effectiveDiffLines = 0;
   let newMonolith = false;
+  let ownerRedline = false;
+  const scopedOwnerRules = Array.isArray(policy.owner_approval_paths) ? policy.owner_approval_paths : null;
   const maxR1DiffLines = Number.isSafeInteger(policy.max_r1_diff_lines)
     ? policy.max_r1_diff_lines : DEFAULT_MAX_R1_DIFF_LINES;
   for (const file of files) {
@@ -374,6 +385,8 @@ function classify(files, expected, policy, options = {}) {
     if (file.status === 'renamed') assert(file.previous_filename, 'Missing previous path');
     const paths = [file.filename, file.previous_filename].filter(Boolean);
     let fileTier = paths.map(path => pathTier(path, policy)).sort().at(-1);
+    let fileOwnerRedline = paths.some(path => isCoreOwnerPath(path)
+      || (scopedOwnerRules !== null && scopedOwnerRules.some(rule => matchesPath(path, rule))));
     // Count actual hunk lines: missing or truncated patches cannot attest coverage.
     const patch = file.patch || '';
     const lines = patch.split('\n');
@@ -386,7 +399,10 @@ function classify(files, expected, policy, options = {}) {
       && changed.some(line => /\b(?:auth|iam|secret|credential|permission|trading|orders?|strategy|deploy|workflow|owner-approved)\b|认证|授权|凭据|交易|下单|部署/i.test(line))) fileTier = 'R2';
     // Adding test-skipping directives in test files escalates to R2 so test weakening cannot silently merge.
     const added = lines.filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1));
-    if (TEST_PATH.test(file.filename) && added.some(line => TEST_SKIP_DIRECTIVE.test(line))) fileTier = 'R2';
+    if (TEST_PATH.test(file.filename) && added.some(line => TEST_SKIP_DIRECTIVE.test(line))) {
+      fileTier = 'R2';
+      fileOwnerRedline = true;
+    }
     // A verified Dependabot update inside an allowlisted workflow is nothing but
     // a repin, so it may merge without a clearing label. Everything else in a
     // workflow definition still needs one.
@@ -394,13 +410,19 @@ function classify(files, expected, policy, options = {}) {
       && !file.previous_filename) {
       const repinned = actionRepinTargets(file);
       if (repinned && (allowlisted.includes(file.filename)
-        || repinned.every(target => GOVERNANCE_ACTION.test(target)))) fileTier = 'R1';
+        || repinned.every(target => GOVERNANCE_ACTION.test(target)))) {
+        fileTier = 'R1';
+        fileOwnerRedline = false;
+      }
     }
     // A verified Dependabot update confined to a manifest the repository lists in
     // its own Dependabot policy is routine maintenance, not a hand-edited
     // manifest: an AI review still gates it, but no clearing label is required.
     if (fileTier === 'R2' && managed.includes(file.filename) && file.status === 'modified'
-      && !file.previous_filename) fileTier = 'R1';
+      && !file.previous_filename) {
+      fileTier = 'R1';
+      fileOwnerRedline = false;
+    }
     if (!LOCKFILE_OR_PROSE.test(file.filename) && !FIXTURE_PATH.test(file.filename)) {
       effectiveDiffLines += file.additions + file.deletions;
       if (file.status === 'added' && !TEST_PATH.test(file.filename) && file.additions > maxR1DiffLines) {
@@ -408,6 +430,7 @@ function classify(files, expected, policy, options = {}) {
       }
     }
     if (fileTier > tier) tier = fileTier;
+    if (fileOwnerRedline) ownerRedline = true;
     rules.push({ paths, tier: fileTier });
   }
   let volumeEscalated = false;
@@ -415,7 +438,7 @@ function classify(files, expected, policy, options = {}) {
     tier = 'R2';
     volumeEscalated = true;
   }
-  return { tier, rules, effectiveDiffLines, newMonolith, volumeEscalated };
+  return { tier, rules, effectiveDiffLines, newMonolith, volumeEscalated, ownerRedline };
 }
 
 // --------------------------------------------------------------- evidence ---
@@ -809,7 +832,10 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   }
   const blocking = policy.block_unresolved_threads === false ? [] : threads.map(id => `thread:${id}`);
   if (review.reason === 'review_findings') blocking.push('marker:unresolved_findings');
-  const needsOwnerOnly = risk.tier === 'R2' && policy.require_owner_approval_on_r2 === true;
+  const hasScopedOwnerPaths = Array.isArray(policy.owner_approval_paths);
+  const needsOwnerOnly = risk.tier === 'R2'
+    && policy.require_owner_approval_on_r2 === true
+    && (!hasScopedOwnerPaths || risk.ownerRedline);
   const needsClearingLabel = risk.tier === 'R2' && (needsOwnerOnly || policy.require_clearing_label_on_r2 !== false);
   const tierOK = !needsClearingLabel || (needsOwnerOnly ? labels.applied === 'owner' : labels.applied !== null);
   const allowed = review.state === 'success' && tierOK && template.ok;

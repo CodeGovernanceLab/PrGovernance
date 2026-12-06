@@ -192,6 +192,16 @@
     "require_owner_approval_on_r2": {
       "type": "boolean",
       "description": "When true (strict repositories), R2 changes require owner-approved specifically and reject agent-approved alone. Defaults to false."
+    },
+    "owner_approval_paths": {
+      "description": "Optional narrow redline paths (prefix with trailing slash or exact file). When set alongside require_owner_approval_on_r2: true, only changes hitting these paths (plus core workflow/governance/secret/test-skip redlines) require owner-approved; other R2 changes may be cleared by agent-approved.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[^/\\\\][^\\\\]*$",
+        "minLength": 1
+      }
     }
   }
 }
