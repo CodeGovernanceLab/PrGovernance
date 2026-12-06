@@ -829,9 +829,11 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
 
   // R2 Dependabot change (e.g., unmanaged workflow) is NOT exempt from AI review.
   const r2Dep = makeDep('Bump action from 1.0.0 to 1.0.1', 'semver-patch');
+  r2Dep.snapshot.dependabotPolicy = { action_files: [], files: [] };
   r2Dep.files = [{ filename: '.github/workflows/deploy.yml', status: 'modified', sha: 'a'.repeat(40), additions: 1, deletions: 1, patch: '-  uses: a/b@v1\n+  uses: c/d@v2' }];
   r2Dep.snapshot.files = r2Dep.files;
   const r2Res = evaluate(r2Dep);
+  assert.equal(r2Res.tier, 'R2');
   assert.equal(r2Res.allowed, false);
   assert.equal(r2Res.review.state, 'pending');
 
