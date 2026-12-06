@@ -41,6 +41,8 @@ def evaluate_repo_snapshot(
     has_arch_guardrail: bool | None = None,
     code_file_count: int = 0,
     min_code_files_for_arch_guardrail: int = 20,
+    secret_scanning_enabled: bool | None = None,
+    push_protection_enabled: bool | None = None,
 ) -> RepoFinding | None:
     """Evaluate a repository snapshot and return drift/monolith findings if any."""
     if archived:
@@ -60,6 +62,10 @@ def evaluate_repo_snapshot(
         elif any(sha != canonical_sha for sha in pinned_shas):
             stale = sorted({sha[:8] for sha in pinned_shas if sha != canonical_sha})
             issues.append(f"stale PrGovernance SHA ({', '.join(stale)} != {canonical_sha[:8]})")
+        if secret_scanning_enabled is False:
+            issues.append("secret scanning disabled")
+        if push_protection_enabled is False:
+            issues.append("secret scanning push protection disabled")
     else:
         if has_githooks is False:
             issues.append("missing .githooks")
@@ -185,7 +191,7 @@ def _count_code_files_and_guardrail(paths: dict[str, int] | list[str]) -> tuple[
             continue
         name_lower = p.name.lower()
         if (
-            name_lower in {".importlinter", "ruff.toml", ".ruff.toml", ".swiftlint.yml"}
+            name_lower in {".importlinter", "importlinter.toml", ".swiftlint.yml"}
             or "dependency-cruiser" in name_lower
             or "depcruise" in name_lower
             or name_lower.startswith("knip.")
@@ -233,10 +239,27 @@ def audit_namespace(
         bp_rc, bp = _gh_json_status(["api", f"repos/{slug}/branches/{branch}/protection"], runner)
         if bp_rc == 0 and isinstance(bp, dict) and "required_status_checks" in bp:
             has_bp: bool | None = True
-        elif isinstance(bp, str) and "404" in bp:
-            has_bp = False
         else:
-            has_bp = None
+            rs_rc, rules = _gh_json_status(["api", f"repos/{slug}/rules/branches/{branch}"], runner)
+            if rs_rc == 0 and isinstance(rules, list) and any(r.get("type") == "required_status_checks" for r in rules):
+                has_bp = True
+            elif isinstance(bp, str) and "404" in bp:
+                has_bp = False
+            else:
+                has_bp = None
+
+        meta_rc, repo_meta = _gh_json_status(["api", f"repos/{slug}"], runner)
+        sec = (repo_meta.get("security_and_analysis") or {}) if (meta_rc == 0 and isinstance(repo_meta, dict)) else {}
+        ss_enabled: bool | None = None
+        pp_enabled: bool | None = None
+        extra_issues: list[str] = []
+        if meta_rc != 0:
+            extra_issues.append(f"repository metadata unreadable (rc={meta_rc})")
+        else:
+            if isinstance(sec.get("secret_scanning"), dict):
+                ss_enabled = sec["secret_scanning"].get("status") == "enabled"
+            if isinstance(sec.get("secret_scanning_push_protection"), dict):
+                pp_enabled = sec["secret_scanning_push_protection"].get("status") == "enabled"
 
         pinned_shas: list[str] = []
         for wf_path in (".github/workflows/risk-gate.yml", ".github/workflows/gitleaks.yml", ".github/workflows/engineering-governance.yml"):
@@ -248,7 +271,7 @@ def audit_namespace(
 
         oversized = [(p, sz) for p, sz in paths.items() if p.endswith((".py", ".ts", ".js", ".vue", ".java")) and sz >= 40960]
         code_file_count, has_arch_guardrail = _count_code_files_and_guardrail(paths)
-        schedule_issues = _scheduled_workflow_issues(slug, runner)
+        schedule_issues = (*_scheduled_workflow_issues(slug, runner), *extra_issues)
         high_alerts = _open_high_alerts(slug, runner)
         finding = evaluate_repo_snapshot(
             repo=slug,
@@ -264,6 +287,8 @@ def audit_namespace(
             schedule_issues=schedule_issues,
             has_arch_guardrail=has_arch_guardrail,
             code_file_count=code_file_count,
+            secret_scanning_enabled=ss_enabled,
+            push_protection_enabled=pp_enabled,
         )
         if finding:
             findings.append(finding)
@@ -345,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--canonical-sha", required=True)
     parser.add_argument("--private-dir", type=Path, default=None, help="Optional directory of local private repo checkouts")
     parser.add_argument("--run-tools", action="store_true", help="Run installed local static tools (jscpd/vulture/knip) on --private-dir repos")
+    parser.add_argument("--fail-on-findings", action="store_true", help="Exit non-zero when any governance drift finding is detected")
     args = parser.parse_args(argv)
 
     all_findings: list[RepoFinding] = []
@@ -361,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     for f in all_findings:
         print(f"- {f.repo}: {'; '.join(f.issues)}")
     print(f"Total repos with findings: {len(all_findings)}")
-    return 0
+    return 1 if (args.fail_on_findings and all_findings) else 0
 
 
 if __name__ == "__main__":

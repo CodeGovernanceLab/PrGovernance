@@ -477,7 +477,7 @@ function matchesThreadAuthor(author, reviewer) {
 // Collects every marker occurrence, terminated by `-->`. A marker whose body
 // contains the terminator therefore fails to parse instead of being accepted.
 function markerPayloads(body, name) {
-  const needle = new RegExp(`<!--\\s*${name.replace(/[.:]/g, '\\$&')}\\s*`, 'g');
+  const needle = new RegExp(`<!--\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`, 'g');
   const payloads = [];
   let match;
   while ((match = needle.exec(body)) !== null) {
@@ -502,6 +502,7 @@ const REVIEW_TEXT = {
   review_expired: 'Reviewer evidence exceeds the policy age limit',
   review_threads: 'Unresolved reviewer threads remain on this head',
   review_advisory: 'Reviewer findings are advisory on this head',
+  review_dependabot_exempt: 'Automated patch/minor dependency update: AI review exempt',
 };
 
 // Severity may arrive as a field the reviewer sets, or only as the badge and
@@ -568,23 +569,7 @@ function matchesAnyReviewer(user, chain) {
   return chain.some(reviewer => matchesReviewer(user, reviewer));
 }
 
-function reviewerEvidence(snapshot, policy, now) {
-  const chain = reviewerChain(policy);
-  const primary = chain[0];
-  const empty = { provider: primary.provider, state: 'pending', reason: 'review_pending', comment_id: null,
-    format: null, commit_sha: null, coverage: null, unresolved: null, severity: null };
-  const candidates = (snapshot.comments || [])
-    .filter(comment => matchesAnyReviewer(comment.user, chain) && typeof comment.body === 'string'
-      && carriesMarker(comment.body))
-    .map(comment => {
-      assert(Number.isSafeInteger(comment.id) && comment.id > 0, 'Unknown comment metadata');
-      return { comment, stamp: Date.parse(comment.updated_at) };
-    })
-    .sort((left, right) => (right.stamp || 0) - (left.stamp || 0) || right.comment.id - left.comment.id);
-  if (!candidates.length) return empty;
-  // The newest marker-bearing comment wins before its contents are judged: a
-  // newer malformed or blocking marker must not fall back to an older clean one.
-  const { comment, stamp } = candidates[0];
+function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy, now) {
   const bound = { ...empty, comment_id: comment.id };
   const found = [];
   for (const name of MARKER_NAMES) {
@@ -600,7 +585,7 @@ function reviewerEvidence(snapshot, policy, now) {
   const evidence = normalizeMarker(found[0].name, parsed);
   if (!evidence) return { ...bound, state: 'failure', reason: 'review_malformed' };
   const matched = chain.find(reviewer => matchesReviewer(comment.user, reviewer));
-  Object.assign(bound, { provider: matched?.provider ?? primary.provider, format: found[0].name,
+  Object.assign(bound, { provider: matched?.provider ?? empty.provider, format: found[0].name,
     commit_sha: evidence.commit_sha, coverage: evidence.coverage, unresolved: evidence.unresolved,
     severity: evidence.severity });
   if (evidence.status !== 'completed') return { ...bound, state: 'pending', reason: 'review_running' };
@@ -630,6 +615,69 @@ function reviewerEvidence(snapshot, policy, now) {
   return { ...bound, state: 'success', reason: 'review_complete' };
 }
 
+function reviewerEvidence(snapshot, policy, now) {
+  const chain = reviewerChain(policy);
+  const primary = chain[0];
+  const empty = { provider: primary.provider, state: 'pending', reason: 'review_pending', comment_id: null,
+    format: null, commit_sha: null, coverage: null, unresolved: null, severity: null };
+  const candidates = (snapshot.comments || [])
+    .filter(comment => matchesAnyReviewer(comment.user, chain) && typeof comment.body === 'string'
+      && carriesMarker(comment.body))
+    .map(comment => {
+      assert(Number.isSafeInteger(comment.id) && comment.id > 0, 'Unknown comment metadata');
+      return { comment, stamp: Date.parse(comment.updated_at) };
+    })
+    .sort((left, right) => (right.stamp || 0) - (left.stamp || 0) || right.comment.id - left.comment.id);
+  if (!candidates.length) return empty;
+  // Evaluate the newest marker-bearing comment per distinct reviewer identity
+  // so a clean receipt from one provider cannot silently erase blocking
+  // findings posted by another provider on the same head.
+  const latestByReviewer = [];
+  const seenReviewers = new Set();
+  for (const entry of candidates) {
+    const key = entry.comment.user.id;
+    if (seenReviewers.has(key)) continue;
+    seenReviewers.add(key);
+    latestByReviewer.push(evaluateReviewerComment(entry.comment, entry.stamp, chain, empty, snapshot, policy, now));
+  }
+  // Scope aggregation to reviewers who spoke on this head (plus malformed
+  // latest markers, which cannot prove which head they targeted). If none
+  // targeted this head yet, fall back to the newest overall verdict (stale).
+  const onHead = latestByReviewer.filter(item => item.commit_sha === snapshot.pr.head.sha || item.reason === 'review_malformed');
+  if (!onHead.length) return latestByReviewer[0];
+  // Substantive failures (blocking findings, partial coverage, malformed or
+  // unknown findings) always win over another provider's clean receipt so a
+  // second reviewer can never erase a reported problem.
+  const substantiveFailures = onHead.filter(
+    item => item.state === 'failure' && item.reason !== 'review_expired',
+  );
+  if (substantiveFailures.length) {
+    substantiveFailures.sort((left, right) => {
+      const leftRank = left.reason === 'review_findings' ? 0 : 1;
+      const rightRank = right.reason === 'review_findings' ? 0 : 1;
+      if (leftRank !== rightRank) return leftRank - rightRank;
+      const leftSev = Number.isInteger(left.severity) ? left.severity : 99;
+      const rightSev = Number.isInteger(right.severity) ? right.severity : 99;
+      return leftSev - rightSev;
+    });
+    return substantiveFailures[0];
+  }
+  // A fresh completed clean/advisory verdict from a fallback reviewer unblocks
+  // a stalled/crashed running marker or an expired receipt from another
+  // provider on the same head.
+  const successes = onHead.filter(item => item.state === 'success');
+  if (successes.length) {
+    const advisory = successes
+      .filter(item => item.reason === 'review_advisory')
+      .sort((left, right) => (Number.isInteger(left.severity) ? left.severity : 99)
+        - (Number.isInteger(right.severity) ? right.severity : 99));
+    return advisory[0] || successes[0];
+  }
+  const expired = onHead.find(item => item.reason === 'review_expired');
+  if (expired) return expired;
+  return onHead[0];
+}
+
 function unresolvedReviewerThreads(snapshot, policy) {
   const chain = reviewerChain(policy);
   return (snapshot.threads || [])
@@ -638,8 +686,28 @@ function unresolvedReviewerThreads(snapshot, policy) {
     .sort();
 }
 
+const DEPENDABOT_UPDATE_TYPE_RE = /^\s*update-type:\s*version-update:semver-(patch|minor|major)\s*$/gmi;
+const DEPENDABOT_ZERO_MINOR_RE = /from v?0\.(\d+)\S* to v?0\.(\d+)/i;
+
+function dependabotUpdateType(commits) {
+  if (!Array.isArray(commits) || commits.length !== 1) return 'unknown';
+  const msg = String(commits[0]?.commit?.message || '');
+  const splitIdx = msg.indexOf('updated-dependencies:');
+  if (splitIdx < 0) return 'unknown';
+  const block = msg.slice(splitIdx + 'updated-dependencies:'.length);
+  const found = [...block.matchAll(DEPENDABOT_UPDATE_TYPE_RE)].map(m => m[1].toLowerCase());
+  if (found.length !== 1) return 'unknown';
+  const kind = found[0];
+  if (kind === 'minor') {
+    const firstLine = msg.split(/\r?\n/, 1)[0] || '';
+    const m = DEPENDABOT_ZERO_MINOR_RE.exec(firstLine);
+    if (m && m[1] !== m[2]) return 'major';
+  }
+  return kind;
+}
+
 function dependabotEvidence(snapshot, policy) {
-  const result = { detected: false, action_files: [], managed_files: [],
+  const result = { detected: false, update_type: null, action_files: [], managed_files: [],
     template_exempt: true === policy.dependabot_template_exemption };
   if (snapshot.pr.user?.login !== DEPENDABOT) return result;
   const commits = snapshot.commits || [];
@@ -659,7 +727,8 @@ function dependabotEvidence(snapshot, policy) {
   const managedFiles = Array.isArray(policyFile?.files)
     ? policyFile.files.filter(path => typeof path === 'string').sort()
     : [];
-  return { detected: true, action_files: actionFiles, managed_files: managedFiles,
+  return { detected: true, update_type: dependabotUpdateType(commits),
+    action_files: actionFiles, managed_files: managedFiles,
     template_exempt: result.template_exempt };
 }
 
@@ -721,9 +790,15 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const template = templateVerdict(snapshot, policy, dependabot);
   const labels = labelEvidence(snapshot, policy);
   const threads = unresolvedReviewerThreads(snapshot, policy);
-  // Reviewer evidence is required at every tier: a prose-only change can still
-  // introduce a misleading claim, so R0 only lowers the label requirement.
+  // Reviewer evidence is required at every tier except verified patch/minor
+  // Dependabot updates that remain below R2 (covered by CI and Gitleaks).
   let review = reviewerEvidence(snapshot, policy, now);
+  if (dependabot.detected
+    && (dependabot.update_type === 'patch' || dependabot.update_type === 'minor')
+    && risk.tier !== 'R2'
+    && review.state !== 'failure') {
+    review = { ...review, state: 'success', reason: 'review_dependabot_exempt' };
+  }
   // Thread state comes from GitHub, the marker from the provider. The stricter
   // reading wins, and a resolved-or-missing thread never proves a clean review.
   // A thread is a place to reply, not a verdict: by default a repository still

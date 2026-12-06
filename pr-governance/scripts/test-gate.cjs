@@ -705,3 +705,153 @@ test('require_owner_approval_on_r2: true rejects agent-approved and requires own
   conflict.policy.require_clearing_label_on_r2 = false;
   assert.throws(() => gate.validatePolicy(conflict.policy), /Conflicting R2 clearing policy flags/);
 });
+
+test('multi-provider review: clean receipt from second provider cannot erase blocking findings from first', () => {
+  const f = fixture();
+  const deepseek = { provider: 'deepseek', app_id: 6076269, user_id: 266000001, login: 'cgl-ai-reviewer[bot]' };
+  f.policy.reviewers = [f.policy.reviewer, deepseek];
+  rawComment(f, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'opencode', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: true },
+  })} -->\n- **[HIGH]** \`src/app.py\`: security bug`, {
+    id: 101,
+    updated_at: '2026-12-06T10:00:00Z',
+    user: { id: f.policy.reviewer.user_id, login: f.policy.reviewer.login, type: 'Bot' },
+  });
+  rawComment(f, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->\nLooks good.`, {
+    id: 102,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: deepseek.user_id, login: deepseek.login, type: 'Bot' },
+  });
+  const blocked = evaluate(f);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.review.state, 'failure');
+  assert.equal(blocked.review.reason, 'review_findings');
+  assert.equal(blocked.review.comment_id, 101);
+
+  // Failover case: primary posted on an OLD commit, fallback reviewed current HEAD cleanly -> passes.
+  const failover = fixture();
+  failover.policy.reviewers = [failover.policy.reviewer, deepseek];
+  rawComment(failover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'opencode', commit_sha: 'b'.repeat(40), status: 'completed', coverage: 'complete', unresolved_findings: true },
+  })} -->\n- **[HIGH]** \`src/app.py\`: old issue`, {
+    id: 201,
+    updated_at: '2026-12-06T09:00:00Z',
+    user: { id: failover.policy.reviewer.user_id, login: failover.policy.reviewer.login, type: 'Bot' },
+  });
+  rawComment(failover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->\nFixed.`, {
+    id: 202,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: deepseek.user_id, login: deepseek.login, type: 'Bot' },
+  });
+  const passed = evaluate(failover);
+  assert.equal(passed.allowed, true);
+  assert.equal(passed.review.state, 'success');
+  assert.equal(passed.review.provider, 'deepseek');
+
+  // Crashed running marker from primary does not block fresh completed fallback on the same head.
+  const runningFailover = fixture();
+  runningFailover.policy.reviewers = [runningFailover.policy.reviewer, deepseek];
+  rawComment(runningFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'opencode', commit_sha: HEAD, status: 'in_progress', coverage: 'complete', unresolved_findings: false },
+  })} -->`, {
+    id: 301,
+    updated_at: '2026-12-06T09:50:00Z',
+    user: { id: runningFailover.policy.reviewer.user_id, login: runningFailover.policy.reviewer.login, type: 'Bot' },
+  });
+  rawComment(runningFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->`, {
+    id: 302,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: deepseek.user_id, login: deepseek.login, type: 'Bot' },
+  });
+  const runningPassed = evaluate(runningFailover);
+  assert.equal(runningPassed.allowed, true);
+  assert.equal(runningPassed.review.state, 'success');
+  assert.equal(runningPassed.review.provider, 'deepseek');
+
+  // Expired receipt from primary does not block fresh completed fallback on the same head.
+  const expiredFailover = fixture();
+  expiredFailover.policy.reviewers = [expiredFailover.policy.reviewer, deepseek];
+  rawComment(expiredFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'opencode', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->`, {
+    id: 401,
+    updated_at: '2020-01-01T00:00:00Z',
+    user: { id: expiredFailover.policy.reviewer.user_id, login: expiredFailover.policy.reviewer.login, type: 'Bot' },
+  });
+  rawComment(expiredFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
+  })} -->`, {
+    id: 402,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: deepseek.user_id, login: deepseek.login, type: 'Bot' },
+  });
+  const expiredPassed = evaluate(expiredFailover);
+  assert.equal(expiredPassed.allowed, true);
+  assert.equal(expiredPassed.review.state, 'success');
+  assert.equal(expiredPassed.review.provider, 'deepseek');
+});
+
+test('verified Dependabot patch/minor non-R2 update is exempt from AI review while major still waits', () => {
+  const makeDep = (subject, semver) => {
+    const f = fixture({ path: 'requirements.txt' });
+    f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
+    f.snapshot.pr.body = 'Bumps foo.';
+    f.snapshot.dependabotPolicy = { files: ['requirements.txt'] };
+    f.snapshot.commits = [{
+      author: { login: 'dependabot[bot]' },
+      committer: { login: 'web-flow' },
+      commit: {
+        message: `${subject}\n\n---\nupdated-dependencies:\n- dependency-name: foo\n  update-type: version-update:${semver}\n`,
+        verification: { verified: true },
+      },
+    }];
+    f.snapshot.comments = [];
+    return f;
+  };
+  const patchRes = evaluate(makeDep('Bump foo from 1.2.3 to 1.2.4', 'semver-patch'));
+  assert.equal(patchRes.allowed, true);
+  assert.equal(patchRes.review.state, 'success');
+  assert.equal(patchRes.review.reason, 'review_dependabot_exempt');
+
+  const majorRes = evaluate(makeDep('Bump foo from 1.2.3 to 2.0.0', 'semver-major'));
+  assert.equal(majorRes.allowed, false);
+  assert.equal(majorRes.review.state, 'pending');
+
+  const zeroMinorRes = evaluate(makeDep('Bump foo from 0.2.0 to 0.3.0', 'semver-minor'));
+  assert.equal(zeroMinorRes.allowed, false);
+  assert.equal(zeroMinorRes.review.state, 'pending');
+
+  // R2 Dependabot change (e.g., repo-configured r2_paths file) is NOT exempt from AI review.
+  const r2Dep = makeDep('Bump foo from 1.2.3 to 1.2.4', 'semver-patch');
+  r2Dep.snapshot.files = [
+    ...r2Dep.snapshot.files,
+    { filename: 'scripts/check_deps.py', status: 'modified', sha: 'b'.repeat(40), additions: 1, deletions: 1, patch: '-x = 1\n+x = 2' },
+  ];
+  r2Dep.snapshot.pr.changed_files = 2;
+  const r2Res = evaluate(r2Dep);
+  assert.equal(r2Res.dependabot.detected, true);
+  assert.equal(r2Res.dependabot.update_type, 'patch');
+  assert.equal(r2Res.tier, 'R2');
+  assert.equal(r2Res.allowed, false);
+  assert.equal(r2Res.review.state, 'pending');
+
+  // Pre-existing blocking reviewer finding on a patch Dependabot PR still blocks.
+  const blockedDep = makeDep('Bump foo from 1.2.3 to 1.2.4', 'semver-patch');
+  rawComment(blockedDep, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: true },
+  })} -->\n- **[HIGH]** \`requirements.txt\`: vulnerable version`, {
+    id: 501,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: blockedDep.policy.reviewer.user_id, login: blockedDep.policy.reviewer.login, type: 'Bot' },
+  });
+  const blockedDepRes = evaluate(blockedDep);
+  assert.equal(blockedDepRes.allowed, false);
+  assert.equal(blockedDepRes.review.state, 'failure');
+  assert.equal(blockedDepRes.review.reason, 'review_findings');
+});
