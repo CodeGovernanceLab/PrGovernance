@@ -52,8 +52,8 @@ RECEIPT_MARKER_OPEN = re.compile(
 )
 COMPLETE_COVERAGE = {"complete", "completed", "full", "reported_complete", "all"}
 # Lower index is more severe. `blocking_severity` names the mildest level that
-# still blocks, so P1 blocks P0/CRITICAL and P1/HIGH while P2/MEDIUM and P3/LOW
-# stay advisory (matching pr-governance/scripts/gate.cjs).
+# still blocks, so P2 blocks P0/CRITICAL, P1/HIGH, and P2/MEDIUM while P3/LOW
+# stays advisory (matching pr-governance/scripts/gate.cjs).
 SEVERITY_LEVELS: dict[str, int] = {
     "P0": 0,
     "CRITICAL": 0,
@@ -65,7 +65,7 @@ SEVERITY_LEVELS: dict[str, int] = {
     "LOW": 3,
 }
 BLOCKING_LEVELS: frozenset[str] = frozenset({"P0", "P1", "P2", "P3"})
-DEFAULT_BLOCKING_SEVERITY = "P1"
+DEFAULT_BLOCKING_SEVERITY = "P2"
 BODY_BRACKET_SEVERITY_RE = re.compile(r"\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*", re.IGNORECASE)
 BODY_DOT_SEVERITY_RE = re.compile(r"· \*\*(Critical|High|Medium|Low)\*\*")
 BODY_BADGE_SEVERITY_RE = re.compile(r"badge/(P[0-3])-")

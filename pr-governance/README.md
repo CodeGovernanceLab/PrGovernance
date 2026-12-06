@@ -58,8 +58,8 @@ the reviewer receipt.
 ## Findings
 
 A reviewer finding blocks only when it is at least as severe as
-`blocking_severity` (default `P1`). Milder findings are published as advisory:
-the gate passes and the status says `advisory findings (P2)`.
+`blocking_severity` (default `P2`). Milder findings are published as advisory:
+the gate passes and the status says `advisory findings (P3)`.
 
 Severity comes from `max_severity` or `findings[].severity` in the marker, or
 from the badges and headings a reviewer writes. A finding whose severity cannot

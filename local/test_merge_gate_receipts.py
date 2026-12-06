@@ -1333,15 +1333,22 @@ class BlockingSeverityTests(unittest.TestCase):
             "updated_at": "2026-12-02T05:00:00Z",
         }
 
-    def test_default_p1_allows_advisory_medium_and_low_findings(self):
-        comment = self._deepseek_comment(body_suffix="- **[MEDIUM]** `a.py`: style nit\n- **[LOW]** `b.py`: minor")
-        with mock.patch.object(gate, "paginate", return_value=[comment]):
+    def test_default_p2_allows_advisory_low_findings_and_blocks_medium(self):
+        low_only = self._deepseek_comment(body_suffix="- **[LOW]** `b.py`: minor")
+        with mock.patch.object(gate, "paginate", return_value=[low_only]):
             state, note = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
         self.assertEqual(state, "success")
         self.assertIn("advisory", note)
 
-    def test_default_p1_blocks_high_and_critical_findings(self):
-        for badge in ("**[HIGH]**", "**[CRITICAL]**", "badge/P1-", "badge/P0-"):
+        medium_and_low = self._deepseek_comment(
+            body_suffix="- **[MEDIUM]** `a.py`: real bug\n- **[LOW]** `b.py`: minor"
+        )
+        with mock.patch.object(gate, "paginate", return_value=[medium_and_low]):
+            state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
+        self.assertEqual(state, "failure")
+
+    def test_default_p2_blocks_medium_high_and_critical_findings(self):
+        for badge in ("**[MEDIUM]**", "**[HIGH]**", "**[CRITICAL]**", "badge/P2-", "badge/P1-", "badge/P0-"):
             with self.subTest(badge=badge):
                 comment = self._deepseek_comment(body_suffix=f"- {badge} `a.py`: serious bug")
                 with mock.patch.object(gate, "paginate", return_value=[comment]):
@@ -1397,10 +1404,10 @@ class BlockingSeverityTests(unittest.TestCase):
             state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
         self.assertEqual(state, "failure")
 
-        # 2 unresolved findings, both labeled in body -> advisory success.
+        # 2 unresolved findings, both labeled LOW in body -> advisory success under default P2.
         complete_body = self._deepseek_comment(
             review_overrides={"unresolved_findings": 2},
-            body_suffix="- **[MEDIUM]** `a.py`: nit\n- **[LOW]** `b.py`: minor",
+            body_suffix="- **[LOW]** `a.py`: nit\n- **[LOW]** `b.py`: minor",
         )
         with mock.patch.object(gate, "paginate", return_value=[complete_body]):
             state, _ = gate.ai_review_verdict("o/r", 7, self.HEAD, allowed_providers={"deepseek"})
@@ -1425,16 +1432,21 @@ class BlockingSeverityTests(unittest.TestCase):
         self.assertIn("incomplete", note)
 
     def test_policy_blocking_severity_validation_and_threshold(self):
-        self.assertEqual(gate.policy_blocking_severity({}), "P1")
-        self.assertEqual(gate.policy_blocking_severity({"blocking_severity": "P2"}), "P2")
+        self.assertEqual(gate.policy_blocking_severity({}), "P2")
+        self.assertEqual(gate.policy_blocking_severity({"blocking_severity": "P1"}), "P1")
         with self.assertRaises(gate.Refusal):
             gate.policy_blocking_severity({"blocking_severity": "HIGH"})
         comment = self._deepseek_comment(body_suffix="- **[MEDIUM]** `a.py`: medium issue")
         with mock.patch.object(gate, "paginate", return_value=[comment]):
-            state, _ = gate.ai_review_verdict(
-                "o/r", 7, self.HEAD, allowed_providers={"deepseek"}, blocking_severity="P2"
+            state_default, _ = gate.ai_review_verdict(
+                "o/r", 7, self.HEAD, allowed_providers={"deepseek"}
             )
-        self.assertEqual(state, "failure")
+            state_relaxed, note_relaxed = gate.ai_review_verdict(
+                "o/r", 7, self.HEAD, allowed_providers={"deepseek"}, blocking_severity="P1"
+            )
+        self.assertEqual(state_default, "failure")
+        self.assertEqual(state_relaxed, "success")
+        self.assertIn("advisory", note_relaxed)
 
 
 if __name__ == "__main__":
