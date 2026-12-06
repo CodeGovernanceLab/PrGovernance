@@ -826,4 +826,26 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
   const zeroMinorRes = evaluate(makeDep('Bump foo from 0.2.0 to 0.3.0', 'semver-minor'));
   assert.equal(zeroMinorRes.allowed, false);
   assert.equal(zeroMinorRes.review.state, 'pending');
+
+  // R2 Dependabot change (e.g., unmanaged workflow) is NOT exempt from AI review.
+  const r2Dep = makeDep('Bump action from 1.0.0 to 1.0.1', 'semver-patch');
+  r2Dep.files = [{ filename: '.github/workflows/deploy.yml', status: 'modified', sha: 'a'.repeat(40), additions: 1, deletions: 1, patch: '-  uses: a/b@v1\n+  uses: c/d@v2' }];
+  r2Dep.snapshot.files = r2Dep.files;
+  const r2Res = evaluate(r2Dep);
+  assert.equal(r2Res.allowed, false);
+  assert.equal(r2Res.review.state, 'pending');
+
+  // Pre-existing blocking reviewer finding on a patch Dependabot PR still blocks.
+  const blockedDep = makeDep('Bump foo from 1.2.3 to 1.2.4', 'semver-patch');
+  rawComment(blockedDep, `<!-- ai-review-receipt:v1 ${JSON.stringify({
+    review: { provider: 'deepseek', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: true },
+  })} -->\n- **[HIGH]** \`requirements.txt\`: vulnerable version`, {
+    id: 501,
+    updated_at: '2026-12-06T10:02:00Z',
+    user: { id: blockedDep.policy.reviewer.user_id, login: blockedDep.policy.reviewer.login, type: 'Bot' },
+  });
+  const blockedDepRes = evaluate(blockedDep);
+  assert.equal(blockedDepRes.allowed, false);
+  assert.equal(blockedDepRes.review.state, 'failure');
+  assert.equal(blockedDepRes.review.reason, 'review_findings');
 });
