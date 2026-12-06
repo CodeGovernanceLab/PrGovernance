@@ -892,4 +892,25 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
   skipChange.policy.owner_approval_paths = ['execution/'];
   clearRecord(skipChange, labelEvent(skipChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
   assert.equal(evaluate(skipChange).allowed, false);
+
+  // Core governance tooling, CODEOWNERS, real .env, secret material, and unlisted owner_approval_paths
+  // always escalate to R2 and reject agent-approved even when not listed in r2_paths.
+  for (const redlinePath of [
+    'pr-governance/scripts/gate.cjs',
+    'governance/merge_gate.py',
+    'CODEOWNERS',
+    '.env.production',
+    'certs/prod.key',
+    'custom_core/ledger.py',
+  ]) {
+    const f = receiptMarker(fixture({ path: redlinePath }));
+    f.policy.r2_paths = [];
+    f.policy.require_owner_approval_on_r2 = true;
+    f.policy.owner_approval_paths = ['custom_core/'];
+    clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+    const res = evaluate(f);
+    assert.equal(res.tier, 'R2', `${redlinePath} must escalate to R2`);
+    assert.equal(res.allowed, false, `${redlinePath} must reject agent-approved`);
+    assert.equal(res.statuses.find(s => s.context === 'risk-gate').description, 'R2: needs owner-approved');
+  }
 });

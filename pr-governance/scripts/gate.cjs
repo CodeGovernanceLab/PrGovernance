@@ -326,6 +326,8 @@ function isCoreOwnerPath(path) {
   const lowered = path.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
   return lowered.startsWith('.github/workflows/')
     || lowered.startsWith('.github/governance/')
+    || lowered.startsWith('pr-governance/')
+    || lowered.startsWith('governance/')
     || /(^|\/)(codeowners|\.env(?:[._-](?!(?:example|sample|template)$).*)?)$/.test(lowered)
     || SECRET_MATERIAL.test(lowered);
 }
@@ -387,6 +389,7 @@ function classify(files, expected, policy, options = {}) {
     let fileTier = paths.map(path => pathTier(path, policy)).sort().at(-1);
     let fileOwnerRedline = paths.some(path => isCoreOwnerPath(path)
       || (scopedOwnerRules !== null && scopedOwnerRules.some(rule => matchesPath(path, rule))));
+    if (fileOwnerRedline) fileTier = 'R2';
     // Count actual hunk lines: missing or truncated patches cannot attest coverage.
     const patch = file.patch || '';
     const lines = patch.split('\n');
