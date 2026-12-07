@@ -957,9 +957,12 @@ test('pure workflow 40-char SHA repin clears with agent-approved while permissio
   const docMarkerPatch = `@@ -1,1 +1,2 @@\n+---\n-      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha}\n+      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha}`;
   assert.equal(evaluate(makeWf(docMarkerPatch, 2, 1)).allowed, false);
 
-  // A `uses:` line nested under `with:` or `run: |` must stay an owner redline.
+  // A `uses:` line nested under `with:` or `- run: |` must stay an owner redline.
   const nestedWithPatch = `@@ -10,2 +10,2 @@\n       with:\n-        uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha}\n+        uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha}`;
   assert.equal(evaluate(makeWf(nestedWithPatch, 1, 1)).allowed, false);
+
+  const nestedDashRunPatch = `@@ -10,2 +10,2 @@\n       - run: |\n-          uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha}\n+          uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha}`;
+  assert.equal(evaluate(makeWf(nestedDashRunPatch, 1, 1)).allowed, false);
 
   // Even if require_clearing_label_on_r2 is false, a pure workflow SHA repin still requires agent-approved.
   const noLabel = receiptMarker(fixture({

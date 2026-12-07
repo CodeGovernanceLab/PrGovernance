@@ -355,7 +355,9 @@ const PURE_USES_SHA_RE = /^(\s*(?:-\s*)?uses:\s*)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-
 const VERSION_COMMENT_RE = /^#(?:\s+v?[A-Za-z0-9._-]+)?$/;
 
 // Strict line-for-line check for pure 40-char SHA pin replacements in workflow files.
-const NON_PIN_PARENT_RE = /^(\s*)(?:run|with|env)\s*:/;
+const NON_PIN_PARENT_RE = /^(\s*)(?:-\s*)?(?:run|with|env)\s*:/;
+const VALID_STEP_SIBLING_RE = /^(\s*)(?:-\s*)?(?:name|id|if|continue-on-error|timeout-minutes|working-directory|shell)\s*:/;
+const STEPS_OR_JOB_PARENT_RE = /^(\s*)(?:steps|[A-Za-z0-9_-]+)\s*:/;
 
 function isPureWorkflowShaRepin(file) {
   if (!file || file.status !== 'modified' || file.previous_filename) return false;
@@ -366,14 +368,20 @@ function isPureWorkflowShaRepin(file) {
   const recentContext = [];
   let replacements = 0;
 
-  const insideForbiddenParent = (indentLen) => {
+  const insideForbiddenParent = (line) => {
+    const indentLen = line.length - line.trimStart().length;
+    const isListItem = /^\s*-\s+uses:/.test(line);
     for (let j = recentContext.length - 1; j >= 0; j--) {
       const ctx = recentContext[j];
       if (!ctx.trim() || ctx.trim().startsWith('#')) continue;
       const ctxIndent = ctx.length - ctx.trimStart().length;
       if (ctxIndent < indentLen) {
-        return NON_PIN_PARENT_RE.test(ctx);
+        if (NON_PIN_PARENT_RE.test(ctx)) return true;
+        if (!isListItem && !VALID_STEP_SIBLING_RE.test(ctx) && !STEPS_OR_JOB_PARENT_RE.test(ctx)) return true;
+        return false;
       }
+      // Sibling `- run: |` at the exact same indent as `uses:` inside a step is not a parent;
+      // a `run: |` at the same indent as a non-list line cannot hold a child unless indented deeper.
     }
     return false;
   };
@@ -390,8 +398,7 @@ function isPureWorkflowShaRepin(file) {
       for (const comment of [mOld[5].trim(), mNew[5].trim()]) {
         if (comment && !VERSION_COMMENT_RE.test(comment)) return false;
       }
-      const lineIndent = removed[i].length - removed[i].trimStart().length;
-      if (insideForbiddenParent(lineIndent)) return false;
+      if (insideForbiddenParent(removed[i])) return false;
       replacements += 1;
     }
     removed.length = 0;
