@@ -713,7 +713,7 @@ function unresolvedReviewerThreads(snapshot, policy) {
 }
 
 const DEPENDABOT_UPDATE_TYPE_RE = /^\s*update-type:\s*version-update:semver-(patch|minor|major)\s*$/gmi;
-const DEPENDABOT_ZERO_MINOR_RE = /from v?0\.(\d+)\S* to v?0\.(\d+)/i;
+const DEPENDABOT_ZERO_MINOR_RE = /from v?0\.(\d+)\S* to v?0\.(\d+)/gi;
 
 function dependabotUpdateType(commits) {
   if (!Array.isArray(commits) || commits.length !== 1) return 'unknown';
@@ -722,14 +722,15 @@ function dependabotUpdateType(commits) {
   if (splitIdx < 0) return 'unknown';
   const block = msg.slice(splitIdx + 'updated-dependencies:'.length);
   const found = [...block.matchAll(DEPENDABOT_UPDATE_TYPE_RE)].map(m => m[1].toLowerCase());
-  if (found.length !== 1) return 'unknown';
-  const kind = found[0];
-  if (kind === 'minor') {
-    const firstLine = msg.split(/\r?\n/, 1)[0] || '';
-    const m = DEPENDABOT_ZERO_MINOR_RE.exec(firstLine);
-    if (m && m[1] !== m[2]) return 'major';
+  if (!found.length) return 'unknown';
+  if (found.includes('major')) return 'major';
+  if (found.includes('minor')) {
+    for (const m of msg.matchAll(DEPENDABOT_ZERO_MINOR_RE)) {
+      if (m[1] !== m[2]) return 'major';
+    }
+    return 'minor';
   }
-  return kind;
+  return 'patch';
 }
 
 function dependabotEvidence(snapshot, policy) {

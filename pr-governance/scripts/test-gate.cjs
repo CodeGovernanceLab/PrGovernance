@@ -827,6 +827,28 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
   assert.equal(zeroMinorRes.allowed, false);
   assert.equal(zeroMinorRes.review.state, 'pending');
 
+  // Grouped Dependabot update with patch + minor entries is exempt when non-R2 and no 0.x breaking bump.
+  const groupedDep = makeDep('Bump the routine-updates group with 2 updates', 'semver-patch');
+  groupedDep.snapshot.commits[0].commit.message =
+    'Bump the routine-updates group with 2 updates\n\n---\nupdated-dependencies:\n'
+    + '- dependency-name: foo\n  update-type: version-update:semver-patch\n'
+    + '- dependency-name: bar\n  update-type: version-update:semver-minor\n';
+  const groupedRes = evaluate(groupedDep);
+  assert.equal(groupedRes.dependabot.update_type, 'minor');
+  assert.equal(groupedRes.allowed, true);
+  assert.equal(groupedRes.review.reason, 'review_dependabot_exempt');
+
+  // Grouped update containing any major entry still requires AI review.
+  const groupedMajor = makeDep('Bump group with major', 'semver-patch');
+  groupedMajor.snapshot.commits[0].commit.message =
+    'Bump group with major\n\n---\nupdated-dependencies:\n'
+    + '- dependency-name: foo\n  update-type: version-update:semver-patch\n'
+    + '- dependency-name: bar\n  update-type: version-update:semver-major\n';
+  const groupedMajorRes = evaluate(groupedMajor);
+  assert.equal(groupedMajorRes.dependabot.update_type, 'major');
+  assert.equal(groupedMajorRes.allowed, false);
+  assert.equal(groupedMajorRes.review.state, 'pending');
+
   // R2 Dependabot change (e.g., repo-configured r2_paths file) is NOT exempt from AI review.
   const r2Dep = makeDep('Bump foo from 1.2.3 to 1.2.4', 'semver-patch');
   r2Dep.snapshot.files = [
