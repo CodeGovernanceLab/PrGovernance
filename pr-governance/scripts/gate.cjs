@@ -957,6 +957,67 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   };
 }
 
+// --------------------------------------------------------------- base drift ---
+
+const BASE_REVIEW_DEPENDENCY_RE = /^(?:\.github\/governance\/|governance\/(?:policy\.json|merge_gate\.py)|(?:docs\/|\.github\/)?CODEOWNERS$|AGENTS\.md$|CLAUDE\.md$|policy\.(?:schema|default)\.json$|\.github\/pull_request_template\.md$|\.github\/PULL_REQUEST_TEMPLATE\/)/i;
+const BASE_BUILD_MANIFEST_RE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|Podfile(?:\.lock)?|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|libs\.versions\.toml|pom\.xml|tsconfig(?:\.[A-Za-z0-9_.-]+)?\.json)$/i;
+const BASE_NON_CODE_PATH_RE = /^(?:\.github\/workflows\/|docs\/)|(?:\.(?:md|txt|rst))$/i;
+
+function normalizedPaths(files) {
+  const out = [];
+  for (const f of Array.isArray(files) ? files : []) {
+    for (const raw of [f?.filename, f?.previous_filename]) {
+      const clean = String(raw || '').trim().replace(/^\.\//, '');
+      if (clean) out.push(clean);
+    }
+  }
+  return out;
+}
+
+function parentDir(filePath) {
+  const idx = filePath.lastIndexOf('/');
+  return idx > 0 ? filePath.slice(0, idx) : '';
+}
+
+function matchesPrefixEntry(filePath, prefix) {
+  const clean = String(prefix || '').trim().replace(/^\.\//, '');
+  if (!clean) return false;
+  return clean.endsWith('/') ? filePath.startsWith(clean) : filePath === clean || filePath.startsWith(`${clean}/`);
+}
+
+// Fail-closed check: returns true when commits added on base since pr.base.sha
+// overlap the PR's files, its code directories/build manifests, or review/gate
+// policy files. Unrelated workflow/docs/other-module base commits return false.
+function isBaseDriftRelevant({ baseCompare, prFiles, policy } = {}) {
+  if (!baseCompare || typeof baseCompare !== 'object') return true;
+  if (String(baseCompare.status || '').trim().toLowerCase() !== 'ahead') return true;
+  if (!Array.isArray(baseCompare.files) || baseCompare.files.length === 0 || baseCompare.files.length >= 300) return true;
+  if (!Array.isArray(prFiles) || prFiles.length === 0) return true;
+
+  const basePaths = normalizedPaths(baseCompare.files);
+  const prPaths = normalizedPaths(prFiles);
+  if (!basePaths.length || !prPaths.length) return true;
+
+  const prPathSet = new Set(prPaths);
+  for (const p of basePaths) {
+    if (prPathSet.has(p)) return true;
+    if (BASE_REVIEW_DEPENDENCY_RE.test(p)) return true;
+  }
+
+  const prCodePaths = prPaths.filter(p => !BASE_NON_CODE_PATH_RE.test(p));
+  if (prCodePaths.length > 0) {
+    const prDirs = new Set(prCodePaths.map(parentDir).filter(Boolean));
+    const sharedPrefixes = Array.isArray(policy?.shared_module_paths) ? policy.shared_module_paths : [];
+    for (const p of basePaths) {
+      if (BASE_BUILD_MANIFEST_RE.test(p)) return true;
+      const dir = parentDir(p);
+      if (dir && prDirs.has(dir)) return true;
+      if (sharedPrefixes.some(prefix => matchesPrefixEntry(p, prefix))) return true;
+    }
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- template ---
 
 function completeTemplate(body) {
@@ -984,4 +1045,5 @@ module.exports = {
   pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
   reviewerEvidence, dependabotEvidence, labelEvidence, templateVerdict, evaluate,
+  isBaseDriftRelevant,
 };
