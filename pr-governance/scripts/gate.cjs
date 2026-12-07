@@ -712,9 +712,32 @@ function unresolvedReviewerThreads(snapshot, policy) {
     .sort();
 }
 
-const DEPENDABOT_UPDATE_TYPE_RE = /^\s*update-type:\s*version-update:semver-(patch|minor|major)\s*$/gmi;
 const DEPENDABOT_ZERO_MINOR_RE = /from v?0\.(\d+)\S* to v?0\.(\d+)/gi;
-const DEPENDABOT_VERSION_TRANSITION_RE = /from v?\d+(?:\.\d+)*\S* to v?\d+(?:\.\d+)*\S*/gi;
+const DEPENDABOT_VERSION_TRANSITION_RE = /from v?\d+(?:\.\d+)*\S* to v?\d+(?:\.\d+)*\S*/i;
+
+function parseDependabotEntries(block) {
+  const entries = [];
+  const lines = block.split(/\r?\n/);
+  let current = null;
+  for (const line of lines) {
+    const depMatch = /^\s*-\s+dependency-name:\s*["']?([^\s"']+)["']?\s*$/i.exec(line);
+    if (depMatch) {
+      current = { name: depMatch[1].trim(), kind: null };
+      entries.push(current);
+      continue;
+    }
+    const typeMatch = /^\s*update-type:\s*version-update:semver-(patch|minor|major)\s*$/i.exec(line);
+    if (typeMatch) {
+      if (!current || current.kind !== null) {
+        current = { name: '', kind: typeMatch[1].toLowerCase() };
+        entries.push(current);
+      } else {
+        current.kind = typeMatch[1].toLowerCase();
+      }
+    }
+  }
+  return entries.filter(entry => entry.kind !== null);
+}
 
 function dependabotUpdateType(commits) {
   if (!Array.isArray(commits) || commits.length !== 1) return 'unknown';
@@ -722,19 +745,28 @@ function dependabotUpdateType(commits) {
   const splitIdx = msg.indexOf('updated-dependencies:');
   if (splitIdx < 0) return 'unknown';
   const block = msg.slice(splitIdx + 'updated-dependencies:'.length);
-  const found = [...block.matchAll(DEPENDABOT_UPDATE_TYPE_RE)].map(m => m[1].toLowerCase());
-  if (!found.length) return 'unknown';
+  const entries = parseDependabotEntries(block);
+  if (!entries.length) return 'unknown';
+  const found = entries.map(entry => entry.kind);
   if (found.includes('major')) return 'major';
   if (found.includes('minor')) {
     for (const m of msg.matchAll(DEPENDABOT_ZERO_MINOR_RE)) {
       if (m[1] !== m[2]) return 'major';
     }
-    // For grouped minor updates, require explicit per-dependency version transitions so
-    // an unprinted 0.x breaking minor bump can never slip past the 0.x guard.
-    if (found.length > 1) {
-      const minorCount = found.filter(kind => kind === 'minor').length;
-      const transitions = [...msg.matchAll(DEPENDABOT_VERSION_TRANSITION_RE)].length;
-      if (transitions < minorCount) return 'unknown';
+    // For grouped minor updates, require every semver-minor dependency to have its own
+    // printed `from X to Y` version transition so an unprinted 0.x breaking minor bump
+    // cannot slip past the 0.x guard even when sibling patch deps print transitions.
+    if (entries.length > 1) {
+      const msgLines = msg.split(/\r?\n/);
+      for (const entry of entries) {
+        if (entry.kind !== 'minor') continue;
+        if (!entry.name) return 'unknown';
+        const needle = entry.name.toLowerCase();
+        const covered = msgLines.some(
+          line => line.toLowerCase().includes(needle) && DEPENDABOT_VERSION_TRANSITION_RE.test(line),
+        );
+        if (!covered) return 'unknown';
+      }
     }
     return 'minor';
   }

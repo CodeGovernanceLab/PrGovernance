@@ -871,6 +871,17 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
   assert.equal(groupedOpaqueRes.allowed, false);
   assert.equal(groupedOpaqueRes.review.state, 'pending');
 
+  // Partial transitions (only patch dep printed, minor dep omitted) must still fail closed to unknown.
+  const groupedPartialMinor = makeDep('Bump group partial transitions', 'semver-minor');
+  groupedPartialMinor.snapshot.commits[0].commit.message =
+    'Bump group partial transitions\n\nUpdates `bar` from 1.1.0 to 1.1.1\n\n---\nupdated-dependencies:\n'
+    + '- dependency-name: foo\n  update-type: version-update:semver-minor\n'
+    + '- dependency-name: bar\n  update-type: version-update:semver-patch\n';
+  const groupedPartialRes = evaluate(groupedPartialMinor);
+  assert.equal(groupedPartialRes.dependabot.update_type, 'unknown');
+  assert.equal(groupedPartialRes.allowed, false);
+  assert.equal(groupedPartialRes.review.state, 'pending');
+
   // Missing update-type lines in updated-dependencies block fails closed to unknown.
   const emptyDep = makeDep('Bump something', 'semver-patch');
   emptyDep.snapshot.commits[0].commit.message = 'Bump something\n\n---\nupdated-dependencies:\n- dependency-name: foo\n';
