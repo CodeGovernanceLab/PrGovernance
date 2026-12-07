@@ -935,11 +935,19 @@ test('pure workflow 40-char SHA repin clears with agent-approved while permissio
     return f;
   };
 
-  const purePatch = `@@ -10,1 +10,1 @@\n-      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha} # v1\n+      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha} # v1`;
+  const purePatch = `@@ -9,2 +9,2 @@\n     steps:\n-      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha} # v1\n+      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha} # v1`;
   const pureRes = evaluate(makeWf(purePatch, 1, 1));
   assert.equal(pureRes.tier, 'R2');
   assert.equal(pureRes.allowed, true);
   assert.equal(pureRes.labels.applied, 'agent');
+
+  // Contextless / out-of-hunk `run:` script lines without a positive step/job anchor must fail closed.
+  const noAnchorPatch = `@@ -20,2 +20,2 @@\n           echo hi\n-          uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha}\n+          uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha}`;
+  assert.equal(evaluate(makeWf(noAnchorPatch, 1, 1)).allowed, false);
+
+  // Arbitrary third-party actions stay owner redline for non-Dependabot repins.
+  const thirdPartyPatch = `@@ -9,2 +9,2 @@\n     steps:\n-      - uses: some-org/untrusted-action@${oldSha}\n+      - uses: some-org/untrusted-action@${newSha}`;
+  assert.equal(evaluate(makeWf(thirdPartyPatch, 1, 1)).allowed, false);
 
   const permPatch = `${purePatch}\n@@ -20,0 +20,2 @@\n+permissions:\n+  contents: write`;
   const permRes = evaluate(makeWf(permPatch, 3, 1));

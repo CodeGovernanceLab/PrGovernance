@@ -350,14 +350,20 @@ function actionRepinTargets(file) {
   return removed;
 }
 
+// The gate itself is bumped through the same Dependabot flow it enforces, so a
+// repin of this action cannot depend on a label the gated version would deny.
+const GOVERNANCE_ACTION = /^(?:CodeGovernanceLab|Pigbibi)\/PrGovernance(?:\/|$)/i;
+
 const WORKFLOW_YAML_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const PURE_USES_SHA_RE = /^(\s*(?:-\s*)?uses:\s*)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)((?:\/[^\s@#]+)?)@([0-9a-f]{40})(\s*(?:#.*)?)$/;
 const VERSION_COMMENT_RE = /^#(?:\s+v?[A-Za-z0-9._-]+)?$/;
 
-// Strict line-for-line check for pure 40-char SHA pin replacements in workflow files.
+// Strict line-for-line check for pure 40-char governance action SHA pin replacements.
+// Fail closed: requires a positive step/job YAML anchor in hunk context above the `uses:`
+// line (so lines deep inside an out-of-hunk `run: |` block are rejected) and restricts
+// non-Dependabot exemptions to GOVERNANCE_ACTION targets only.
 const NON_PIN_PARENT_RE = /^(\s*)(?:-\s*)?(?:run|with|env)\s*:/;
-const VALID_STEP_SIBLING_RE = /^(\s*)(?:-\s*)?(?:name|id|if|continue-on-error|timeout-minutes|working-directory|shell)\s*:/;
-const STEPS_OR_JOB_PARENT_RE = /^(\s*)(?:steps|[A-Za-z0-9_-]+)\s*:/;
+const POSITIVE_STEP_ANCHOR_RE = /^(\s*)(?:steps|jobs|runs-on|needs)\s*:|^(\s*)-\s*(?:name|id|if|uses)\s*:/;
 
 function isPureWorkflowShaRepin(file) {
   if (!file || file.status !== 'modified' || file.previous_filename) return false;
@@ -368,22 +374,26 @@ function isPureWorkflowShaRepin(file) {
   const recentContext = [];
   let replacements = 0;
 
-  const insideForbiddenParent = (line) => {
+  const hasValidWorkflowParent = (line) => {
     const indentLen = line.length - line.trimStart().length;
-    const isListItem = /^\s*-\s+uses:/.test(line);
+    let sawPositiveAnchor = false;
     for (let j = recentContext.length - 1; j >= 0; j--) {
       const ctx = recentContext[j];
       if (!ctx.trim() || ctx.trim().startsWith('#')) continue;
       const ctxIndent = ctx.length - ctx.trimStart().length;
       if (ctxIndent < indentLen) {
-        if (NON_PIN_PARENT_RE.test(ctx)) return true;
-        if (!isListItem && !VALID_STEP_SIBLING_RE.test(ctx) && !STEPS_OR_JOB_PARENT_RE.test(ctx)) return true;
+        if (NON_PIN_PARENT_RE.test(ctx)) return false;
+        if (POSITIVE_STEP_ANCHOR_RE.test(ctx)) {
+          sawPositiveAnchor = true;
+          break;
+        }
         return false;
       }
-      // Sibling `- run: |` at the exact same indent as `uses:` inside a step is not a parent;
-      // a `run: |` at the same indent as a non-list line cannot hold a child unless indented deeper.
+      if (ctxIndent === indentLen && POSITIVE_STEP_ANCHOR_RE.test(ctx)) {
+        sawPositiveAnchor = true;
+      }
     }
-    return false;
+    return sawPositiveAnchor;
   };
 
   const flush = () => {
@@ -394,11 +404,12 @@ function isPureWorkflowShaRepin(file) {
       const mNew = PURE_USES_SHA_RE.exec(added[i]);
       if (!mOld || !mNew) return false;
       if (mOld[1] !== mNew[1] || mOld[2] !== mNew[2] || mOld[3] !== mNew[3]) return false;
+      if (!GOVERNANCE_ACTION.test(`${mNew[2]}${mNew[3]}`)) return false;
       if (mOld[4] === mNew[4]) return false;
       for (const comment of [mOld[5].trim(), mNew[5].trim()]) {
         if (comment && !VERSION_COMMENT_RE.test(comment)) return false;
       }
-      if (insideForbiddenParent(removed[i])) return false;
+      if (!hasValidWorkflowParent(removed[i])) return false;
       replacements += 1;
     }
     removed.length = 0;
@@ -428,10 +439,6 @@ function isPureWorkflowShaRepin(file) {
   }
   return flush() && replacements > 0;
 }
-
-// The gate itself is bumped through the same Dependabot flow it enforces, so a
-// repin of this action cannot depend on a label the gated version would deny.
-const GOVERNANCE_ACTION = /^(?:CodeGovernanceLab|Pigbibi)\/PrGovernance(?:\/|$)/i;
 
 // The files endpoint may omit large text patches. Collection can recover them
 // from an immutable compare diff; classification still requires exact counts.
