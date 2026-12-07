@@ -914,3 +914,43 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
     assert.equal(res.statuses.find(s => s.context === 'risk-gate').description, 'R2: needs owner-approved');
   }
 });
+
+test('pure workflow 40-char SHA repin clears with agent-approved while permissions/with/run edits stay owner redline', () => {
+  const oldSha = '1'.repeat(40);
+  const newSha = '2'.repeat(40);
+  const makeWf = (patch, additions, deletions) => {
+    const f = receiptMarker(fixture({
+      files: [{
+        filename: '.github/workflows/risk-gate.yml',
+        status: 'modified',
+        sha: 'd'.repeat(40),
+        additions,
+        deletions,
+        patch,
+      }],
+    }));
+    f.policy.require_owner_approval_on_r2 = true;
+    f.policy.owner_approval_paths = ['execution/'];
+    clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+    return f;
+  };
+
+  const purePatch = `@@ -10,1 +10,1 @@\n-      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha} # v1\n+      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha} # v1`;
+  const pureRes = evaluate(makeWf(purePatch, 1, 1));
+  assert.equal(pureRes.tier, 'R2');
+  assert.equal(pureRes.allowed, true);
+  assert.equal(pureRes.labels.applied, 'agent');
+
+  const permPatch = `${purePatch}\n@@ -20,0 +20,2 @@\n+permissions:\n+  contents: write`;
+  const permRes = evaluate(makeWf(permPatch, 3, 1));
+  assert.equal(permRes.tier, 'R2');
+  assert.equal(permRes.allowed, false);
+  assert.equal(permRes.statuses.find(s => s.context === 'risk-gate').description, 'R2: needs owner-approved');
+
+  const withPatch = `${purePatch}\n@@ -12,1 +12,1 @@\n-        with:\n+        with: {}`;
+  assert.equal(evaluate(makeWf(withPatch, 2, 2)).allowed, false);
+
+  const runPatch = '@@ -10,1 +10,1 @@\n-      - run: echo ok\n+      - run: echo changed';
+  assert.equal(evaluate(makeWf(runPatch, 1, 1)).allowed, false);
+});
+

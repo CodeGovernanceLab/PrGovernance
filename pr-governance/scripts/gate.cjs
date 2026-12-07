@@ -350,6 +350,59 @@ function actionRepinTargets(file) {
   return removed;
 }
 
+const WORKFLOW_YAML_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+const PURE_USES_SHA_RE = /^(\s*(?:-\s*)?uses:\s*)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)((?:\/[^\s@#]+)?)@([0-9a-f]{40})(\s*(?:#.*)?)$/;
+const VERSION_COMMENT_RE = /^#(?:\s+v?[A-Za-z0-9._-]+)?$/;
+
+// Strict line-for-line check for pure 40-char SHA pin replacements in workflow files.
+function isPureWorkflowShaRepin(file) {
+  if (!file || file.status !== 'modified' || file.previous_filename) return false;
+  if (!WORKFLOW_YAML_RE.test(file.filename || '')) return false;
+  if (typeof file.patch !== 'string' || !file.patch.trim()) return false;
+  const removed = [];
+  const added = [];
+  let replacements = 0;
+
+  const flush = () => {
+    if (!removed.length && !added.length) return true;
+    if (removed.length !== added.length) return false;
+    for (let i = 0; i < removed.length; i++) {
+      const mOld = PURE_USES_SHA_RE.exec(removed[i]);
+      const mNew = PURE_USES_SHA_RE.exec(added[i]);
+      if (!mOld || !mNew) return false;
+      if (mOld[1] !== mNew[1] || mOld[2] !== mNew[2] || mOld[3] !== mNew[3]) return false;
+      if (mOld[4] === mNew[4]) return false;
+      for (const comment of [mOld[5].trim(), mNew[5].trim()]) {
+        if (comment && !VERSION_COMMENT_RE.test(comment)) return false;
+      }
+      replacements += 1;
+    }
+    removed.length = 0;
+    added.length = 0;
+    return true;
+  };
+
+  for (const raw of file.patch.split('\n')) {
+    if (raw.startsWith('@@')) {
+      if (!flush()) return false;
+      continue;
+    }
+    if (raw.startsWith('\\')) {
+      if (removed.length || added.length) return false;
+      continue;
+    }
+    if (raw.startsWith('-') && !raw.startsWith('---')) {
+      if (added.length && !flush()) return false;
+      removed.push(raw.slice(1));
+    } else if (raw.startsWith('+') && !raw.startsWith('+++')) {
+      added.push(raw.slice(1));
+    } else if (!flush()) {
+      return false;
+    }
+  }
+  return flush() && replacements > 0;
+}
+
 // The gate itself is bumped through the same Dependabot flow it enforces, so a
 // repin of this action cannot depend on a label the gated version would deny.
 const GOVERNANCE_ACTION = /^(?:CodeGovernanceLab|Pigbibi)\/PrGovernance(?:\/|$)/i;
@@ -376,6 +429,7 @@ function classify(files, expected, policy, options = {}) {
   let effectiveDiffLines = 0;
   let newMonolith = false;
   let ownerRedline = false;
+  let allPureWorkflowShaRepins = true;
   const scopedOwnerRules = Array.isArray(policy.owner_approval_paths) ? policy.owner_approval_paths : null;
   const maxR1DiffLines = Number.isSafeInteger(policy.max_r1_diff_lines)
     ? policy.max_r1_diff_lines : DEFAULT_MAX_R1_DIFF_LINES;
@@ -409,6 +463,7 @@ function classify(files, expected, policy, options = {}) {
     // A verified Dependabot update inside an allowlisted workflow is nothing but
     // a repin, so it may merge without a clearing label. Everything else in a
     // workflow definition still needs one.
+    let pureShaRepin = false;
     if (fileTier === 'R2' && dependabot.detected && isWorkflowPath(file.filename)
       && !file.previous_filename) {
       const repinned = actionRepinTargets(file);
@@ -417,7 +472,13 @@ function classify(files, expected, policy, options = {}) {
         fileTier = 'R1';
         fileOwnerRedline = false;
       }
+    } else if (fileTier === 'R2' && fileOwnerRedline && isPureWorkflowShaRepin(file)) {
+      // Pure 40-char SHA pin updates in workflow files remain R2 (requiring AI review +
+      // agent-approved) but no longer force owner-approved; any non-SHA edit keeps redline.
+      fileOwnerRedline = false;
+      pureShaRepin = true;
     }
+    if (!pureShaRepin) allPureWorkflowShaRepins = false;
     // A verified Dependabot update confined to a manifest the repository lists in
     // its own Dependabot policy is routine maintenance, not a hand-edited
     // manifest: an AI review still gates it, but no clearing label is required.
@@ -441,7 +502,7 @@ function classify(files, expected, policy, options = {}) {
     tier = 'R2';
     volumeEscalated = true;
   }
-  return { tier, rules, effectiveDiffLines, newMonolith, volumeEscalated, ownerRedline };
+  return { tier, rules, effectiveDiffLines, newMonolith, volumeEscalated, ownerRedline, allPureWorkflowShaRepins };
 }
 
 // --------------------------------------------------------------- evidence ---
@@ -838,6 +899,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const hasScopedOwnerPaths = Array.isArray(policy.owner_approval_paths);
   const needsOwnerOnly = risk.tier === 'R2'
     && policy.require_owner_approval_on_r2 === true
+    && !risk.allPureWorkflowShaRepins
     && (!hasScopedOwnerPaths || risk.ownerRedline);
   const needsClearingLabel = risk.tier === 'R2' && (needsOwnerOnly || policy.require_clearing_label_on_r2 !== false);
   const tierOK = !needsClearingLabel || (needsOwnerOnly ? labels.applied === 'owner' : labels.applied !== null);
