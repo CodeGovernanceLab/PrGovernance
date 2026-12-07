@@ -952,5 +952,28 @@ test('pure workflow 40-char SHA repin clears with agent-approved while permissio
 
   const runPatch = '@@ -10,1 +10,1 @@\n-      - run: echo ok\n+      - run: echo changed';
   assert.equal(evaluate(makeWf(runPatch, 1, 1)).allowed, false);
+
+  // Adding a YAML document marker (`---`) alongside a repin must NOT be skipped as a diff header.
+  const docMarkerPatch = `@@ -1,1 +1,2 @@\n+---\n-      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha}\n+      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha}`;
+  assert.equal(evaluate(makeWf(docMarkerPatch, 2, 1)).allowed, false);
+
+  // A `uses:` line nested under `with:` or `run: |` must stay an owner redline.
+  const nestedWithPatch = `@@ -10,2 +10,2 @@\n       with:\n-        uses: CodeGovernanceLab/PrGovernance/pr-governance@${oldSha}\n+        uses: CodeGovernanceLab/PrGovernance/pr-governance@${newSha}`;
+  assert.equal(evaluate(makeWf(nestedWithPatch, 1, 1)).allowed, false);
+
+  // Even if require_clearing_label_on_r2 is false, a pure workflow SHA repin still requires agent-approved.
+  const noLabel = receiptMarker(fixture({
+    files: [{
+      filename: '.github/workflows/risk-gate.yml',
+      status: 'modified',
+      sha: 'd'.repeat(40),
+      additions: 1,
+      deletions: 1,
+      patch: purePatch,
+    }],
+  }));
+  noLabel.policy.require_owner_approval_on_r2 = false;
+  noLabel.policy.require_clearing_label_on_r2 = false;
+  assert.equal(evaluate(noLabel).allowed, false);
 });
 

@@ -355,13 +355,28 @@ const PURE_USES_SHA_RE = /^(\s*(?:-\s*)?uses:\s*)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-
 const VERSION_COMMENT_RE = /^#(?:\s+v?[A-Za-z0-9._-]+)?$/;
 
 // Strict line-for-line check for pure 40-char SHA pin replacements in workflow files.
+const NON_PIN_PARENT_RE = /^(\s*)(?:run|with|env)\s*:/;
+
 function isPureWorkflowShaRepin(file) {
   if (!file || file.status !== 'modified' || file.previous_filename) return false;
   if (!WORKFLOW_YAML_RE.test(file.filename || '')) return false;
   if (typeof file.patch !== 'string' || !file.patch.trim()) return false;
   const removed = [];
   const added = [];
+  const recentContext = [];
   let replacements = 0;
+
+  const insideForbiddenParent = (indentLen) => {
+    for (let j = recentContext.length - 1; j >= 0; j--) {
+      const ctx = recentContext[j];
+      if (!ctx.trim() || ctx.trim().startsWith('#')) continue;
+      const ctxIndent = ctx.length - ctx.trimStart().length;
+      if (ctxIndent < indentLen) {
+        return NON_PIN_PARENT_RE.test(ctx);
+      }
+    }
+    return false;
+  };
 
   const flush = () => {
     if (!removed.length && !added.length) return true;
@@ -375,6 +390,8 @@ function isPureWorkflowShaRepin(file) {
       for (const comment of [mOld[5].trim(), mNew[5].trim()]) {
         if (comment && !VERSION_COMMENT_RE.test(comment)) return false;
       }
+      const lineIndent = removed[i].length - removed[i].trimStart().length;
+      if (insideForbiddenParent(lineIndent)) return false;
       replacements += 1;
     }
     removed.length = 0;
@@ -385,19 +402,21 @@ function isPureWorkflowShaRepin(file) {
   for (const raw of file.patch.split('\n')) {
     if (raw.startsWith('@@')) {
       if (!flush()) return false;
+      recentContext.length = 0;
       continue;
     }
     if (raw.startsWith('\\')) {
       if (removed.length || added.length) return false;
       continue;
     }
-    if (raw.startsWith('-') && !raw.startsWith('---')) {
+    if (raw.startsWith('-')) {
       if (added.length && !flush()) return false;
       removed.push(raw.slice(1));
-    } else if (raw.startsWith('+') && !raw.startsWith('+++')) {
+    } else if (raw.startsWith('+')) {
       added.push(raw.slice(1));
-    } else if (!flush()) {
-      return false;
+    } else {
+      if (!flush()) return false;
+      recentContext.push(raw.startsWith(' ') ? raw.slice(1) : raw);
     }
   }
   return flush() && replacements > 0;
@@ -901,7 +920,8 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     && policy.require_owner_approval_on_r2 === true
     && !risk.allPureWorkflowShaRepins
     && (!hasScopedOwnerPaths || risk.ownerRedline);
-  const needsClearingLabel = risk.tier === 'R2' && (needsOwnerOnly || policy.require_clearing_label_on_r2 !== false);
+  const needsClearingLabel = risk.tier === 'R2'
+    && (needsOwnerOnly || risk.allPureWorkflowShaRepins || policy.require_clearing_label_on_r2 !== false);
   const tierOK = !needsClearingLabel || (needsOwnerOnly ? labels.applied === 'owner' : labels.applied !== null);
   const allowed = review.state === 'success' && tierOK && template.ok;
   let reason;
