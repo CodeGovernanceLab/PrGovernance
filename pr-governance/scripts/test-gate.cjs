@@ -1007,3 +1007,50 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
     assert.equal(res.statuses.find(s => s.context === 'risk-gate').description, 'R2: needs owner-approved');
   }
 });
+
+test('isBaseDriftRelevant ignores unrelated workflow/doc/other-module base commits and fails closed on overlap or policy changes', () => {
+  const prFiles = [{ filename: 'src/life/feature.ts', status: 'modified' }];
+  // Unrelated workflow pin bump does NOT invalidate review
+  assert.equal(gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: '.github/workflows/risk-gate.yml' }] },
+    prFiles,
+  }), false);
+  // Unrelated docs or other feature module does NOT invalidate review
+  assert.equal(gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'README.md' }, { filename: 'src/study/view.ts' }] },
+    prFiles,
+  }), false);
+  // Direct PR file overlap triggers base-outdated
+  assert.equal(gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'src/life/feature.ts' }] },
+    prFiles,
+  }), true);
+  // Same directory (shared module) overlap triggers base-outdated
+  assert.equal(gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'src/life/helper.ts' }] },
+    prFiles,
+  }), true);
+  // Build/dependency manifest change triggers base-outdated for code PRs
+  assert.equal(gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'package.json' }] },
+    prFiles,
+  }), true);
+  // Governance policy or AGENTS.md change triggers base-outdated
+  assert.equal(gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: '.github/governance/policy.json' }] },
+    prFiles,
+  }), true);
+  assert.equal(gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: 'AGENTS.md' }] },
+    prFiles,
+  }), true);
+  // Workflow PR overlapping with workflow base commit triggers base-outdated
+  assert.equal(gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: [{ filename: '.github/workflows/risk-gate.yml' }] },
+    prFiles: [{ filename: '.github/workflows/risk-gate.yml' }],
+  }), true);
+  // Diverged, missing, or truncated (>=300 files) compare fails closed
+  assert.equal(gate.isBaseDriftRelevant({ baseCompare: { status: 'diverged', files: [{ filename: 'README.md' }] }, prFiles }), true);
+  assert.equal(gate.isBaseDriftRelevant({ baseCompare: { status: 'ahead', files: [] }, prFiles }), true);
+  assert.equal(gate.isBaseDriftRelevant({ baseCompare: null, prFiles }), true);
+});

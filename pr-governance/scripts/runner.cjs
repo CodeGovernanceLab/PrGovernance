@@ -385,6 +385,19 @@ async function publishUnavailable({ github, context, core, number, mode }) {
   }
 }
 
+async function baseDriftRelevant({ github, repo, baseSha, policyCommit, prFiles, policy }) {
+  if (!gate.isSha(baseSha) || !gate.isSha(policyCommit)) return true;
+  try {
+    const { data } = await github.rest.repos.compareCommitsWithBasehead({
+      ...repo,
+      basehead: `${baseSha}...${policyCommit}`,
+    });
+    return gate.isBaseDriftRelevant({ baseCompare: data, prFiles, policy });
+  } catch {
+    return true;
+  }
+}
+
 async function evaluateOne(options) {
   const { github, context, core, policy, policySha, policyCommit, defaultBranch, now, number, mode } = options;
   const repo = context.repo;
@@ -418,23 +431,29 @@ async function evaluateOne(options) {
     if (before.pr.head.sha !== head) throw new Error('Head changed during collection');
     const dependabot = gate.dependabotEvidence(before, policy);
     if (before.pr.base.sha !== policyCommit) {
-      // A stale base is a stable state, not a failed read: the evidence binds to
-      // the base it was compared against, so publish an explicit verdict instead
-      // of an opaque error until the branch is rebased.
-      const { tier } = gate.classify(before.files, before.pr.changed_files, policy, { dependabot });
-      const template = gate.templateVerdict(before, policy, dependabot);
-      await publish([
-        { context: 'pr-template', state: template.state, description: template.description },
-        { context: 'ai-review', state: 'failure', description: 'base-outdated: rebase to re-evaluate' },
-        { context: 'risk-gate', state: 'failure', description: `${tier}: base-outdated` },
-      ]);
-      // A stale base blocks that pull request through its own statuses; it must
-      // not fail the sweep, or every base push would go red while reviewed pull
-      // requests wait to rebase.
-      core?.warning?.(`PR #${number}: base ${before.pr.base.sha.slice(0, 7)} is behind ${policyCommit.slice(0, 7)}; rebase to evaluate`);
-      return { number, baseOutdated: true, allowed: false, reason: 'base-outdated', tier,
-        summary: { pr: number, tier, allowed: false, reason: 'base-outdated',
-          base_sha: before.pr.base.sha, policy_commit: policyCommit } };
+      const relevant = await baseDriftRelevant({
+        github, repo, baseSha: before.pr.base.sha, policyCommit, prFiles: before.files, policy,
+      });
+      if (relevant) {
+        // A stale base is a stable state, not a failed read: the evidence binds to
+        // the base it was compared against, so publish an explicit verdict instead
+        // of an opaque error until the branch is rebased.
+        const { tier } = gate.classify(before.files, before.pr.changed_files, policy, { dependabot });
+        const template = gate.templateVerdict(before, policy, dependabot);
+        await publish([
+          { context: 'pr-template', state: template.state, description: template.description },
+          { context: 'ai-review', state: 'failure', description: 'base-outdated: rebase to re-evaluate' },
+          { context: 'risk-gate', state: 'failure', description: `${tier}: base-outdated` },
+        ]);
+        // A stale base blocks that pull request through its own statuses; it must
+        // not fail the sweep, or every base push would go red while reviewed pull
+        // requests wait to rebase.
+        core?.warning?.(`PR #${number}: base ${before.pr.base.sha.slice(0, 7)} is behind ${policyCommit.slice(0, 7)}; rebase to evaluate`);
+        return { number, baseOutdated: true, allowed: false, reason: 'base-outdated', tier,
+          summary: { pr: number, tier, allowed: false, reason: 'base-outdated',
+            base_sha: before.pr.base.sha, policy_commit: policyCommit } };
+      }
+      core?.info?.(`PR #${number}: base ${before.pr.base.sha.slice(0, 7)} is behind ${policyCommit.slice(0, 7)} on unrelated paths; preserving review evaluation`);
     }
     const result = gate.evaluate(before, policy, policySha, now);
     const after = await collect(github, context, number, policyCommit);
@@ -442,7 +461,7 @@ async function evaluateOne(options) {
     history = after.statuses;
     const { data: branch } = await github.rest.repos.getBranch({ ...repo, branch: defaultBranch });
     if (branch.commit?.sha !== policyCommit) throw new Error('Trusted base changed during evaluation');
-    if (after.pr.base.sha !== policyCommit) throw new Error('Pull request base changed during evaluation');
+    if (after.pr.base.sha !== before.pr.base.sha) throw new Error('Pull request base changed during evaluation');
     if (snapshotVersion(before) !== snapshotVersion(after)) throw new Error('Evidence changed during evaluation');
     if (await sharedHead()) {
       await publish(collisionEntries());

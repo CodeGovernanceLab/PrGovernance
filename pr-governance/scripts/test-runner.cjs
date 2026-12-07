@@ -874,3 +874,28 @@ test('an encoded path without an exact header is refused instead of guessed', as
   assert.equal(result.failures[0].message, 'DIFF_EVIDENCE_INVALID');
   assert.ok(m.statuses.every(status => status.state === 'error'));
 });
+
+test('an unrelated workflow commit on base preserves existing ai-review and risk-gate verdicts', async () => {
+  const f = receiptMarker(fixture({ path: 'src/life/page.js' }));
+  f.snapshot.pr.base.sha = 'e'.repeat(40);
+  const m = mock(f);
+  m.github.rest.repos.compareCommitsWithBasehead = async () => ({
+    data: { status: 'ahead', files: [{ filename: '.github/workflows/risk-gate.yml', status: 'modified' }] },
+  });
+  await runMock(m);
+  assert.deepEqual(states(m), [['pr-template', 'success'], ['ai-review', 'success'], ['risk-gate', 'success']]);
+  assert.equal(m.failures.length, 0);
+  assert.equal(m.warnings.length, 0);
+});
+
+test('a base commit overlapping a PR file still publishes base-outdated', async () => {
+  const f = receiptMarker(fixture({ path: 'src/life/page.js' }));
+  f.snapshot.pr.base.sha = 'e'.repeat(40);
+  const m = mock(f);
+  m.github.rest.repos.compareCommitsWithBasehead = async () => ({
+    data: { status: 'ahead', files: [{ filename: 'src/life/page.js', status: 'modified' }] },
+  });
+  await runMock(m);
+  assert.deepEqual(states(m), [['pr-template', 'success'], ['ai-review', 'failure'], ['risk-gate', 'failure']]);
+  assert.equal(m.statuses.find(s => s.context === 'ai-review').description, 'base-outdated: rebase to re-evaluate');
+});
