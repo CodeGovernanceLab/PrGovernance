@@ -715,6 +715,16 @@ function unresolvedReviewerThreads(snapshot, policy) {
 const DEPENDABOT_ZERO_MINOR_RE = /from v?0\.(\d+)\S* to v?0\.(\d+)/gi;
 const DEPENDABOT_VERSION_TRANSITION_RE = /from v?\d+(?:\.\d+)*\S* to v?\d+(?:\.\d+)*\S*/i;
 
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function lineMentionsDependency(line, name) {
+  const escaped = escapeRegex(name);
+  const re = new RegExp(`(?<![A-Za-z0-9_./@-])${escaped}(?![A-Za-z0-9_./@-])`, 'i');
+  return re.test(line);
+}
+
 function parseDependabotEntries(block) {
   const entries = [];
   const lines = block.split(/\r?\n/);
@@ -736,7 +746,7 @@ function parseDependabotEntries(block) {
       }
     }
   }
-  return entries.filter(entry => entry.kind !== null);
+  return entries;
 }
 
 function dependabotUpdateType(commits) {
@@ -746,7 +756,7 @@ function dependabotUpdateType(commits) {
   if (splitIdx < 0) return 'unknown';
   const block = msg.slice(splitIdx + 'updated-dependencies:'.length);
   const entries = parseDependabotEntries(block);
-  if (!entries.length) return 'unknown';
+  if (!entries.length || entries.some(entry => entry.kind === null)) return 'unknown';
   const found = entries.map(entry => entry.kind);
   if (found.includes('major')) return 'major';
   if (found.includes('minor')) {
@@ -754,16 +764,15 @@ function dependabotUpdateType(commits) {
       if (m[1] !== m[2]) return 'major';
     }
     // For grouped minor updates, require every semver-minor dependency to have its own
-    // printed `from X to Y` version transition so an unprinted 0.x breaking minor bump
-    // cannot slip past the 0.x guard even when sibling patch deps print transitions.
+    // exact-name `from X to Y` version transition so an unprinted 0.x breaking minor bump
+    // cannot slip past the 0.x guard even when sibling deps print transitions.
     if (entries.length > 1) {
       const msgLines = msg.split(/\r?\n/);
       for (const entry of entries) {
         if (entry.kind !== 'minor') continue;
         if (!entry.name) return 'unknown';
-        const needle = entry.name.toLowerCase();
         const covered = msgLines.some(
-          line => line.toLowerCase().includes(needle) && DEPENDABOT_VERSION_TRANSITION_RE.test(line),
+          line => lineMentionsDependency(line, entry.name) && DEPENDABOT_VERSION_TRANSITION_RE.test(line),
         );
         if (!covered) return 'unknown';
       }

@@ -882,6 +882,26 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
   assert.equal(groupedPartialRes.allowed, false);
   assert.equal(groupedPartialRes.review.state, 'pending');
 
+  // Overlapping dependency name (`foobar`) must NOT satisfy minor dependency `foo`.
+  const groupedOverlap = makeDep('Bump group overlapping names', 'semver-minor');
+  groupedOverlap.snapshot.commits[0].commit.message =
+    'Bump group overlapping names\n\nUpdates `foobar` from 1.1.0 to 1.1.1\n\n---\nupdated-dependencies:\n'
+    + '- dependency-name: foo\n  update-type: version-update:semver-minor\n'
+    + '- dependency-name: foobar\n  update-type: version-update:semver-patch\n';
+  const groupedOverlapRes = evaluate(groupedOverlap);
+  assert.equal(groupedOverlapRes.dependabot.update_type, 'unknown');
+  assert.equal(groupedOverlapRes.allowed, false);
+
+  // Mixed grouped block where one dependency lacks update-type must fail closed to unknown.
+  const groupedMissingKind = makeDep('Bump group with incomplete entry', 'semver-patch');
+  groupedMissingKind.snapshot.commits[0].commit.message =
+    'Bump group with incomplete entry\n\n---\nupdated-dependencies:\n'
+    + '- dependency-name: foo\n  update-type: version-update:semver-patch\n'
+    + '- dependency-name: mystery\n';
+  const groupedMissingKindRes = evaluate(groupedMissingKind);
+  assert.equal(groupedMissingKindRes.dependabot.update_type, 'unknown');
+  assert.equal(groupedMissingKindRes.allowed, false);
+
   // Missing update-type lines in updated-dependencies block fails closed to unknown.
   const emptyDep = makeDep('Bump something', 'semver-patch');
   emptyDep.snapshot.commits[0].commit.message = 'Bump something\n\n---\nupdated-dependencies:\n- dependency-name: foo\n';
