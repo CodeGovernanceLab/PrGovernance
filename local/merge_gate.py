@@ -69,17 +69,19 @@ DEFAULT_BLOCKING_SEVERITY = "P2"
 BODY_BRACKET_SEVERITY_RE = re.compile(r"\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*", re.IGNORECASE)
 BODY_DOT_SEVERITY_RE = re.compile(r"· \*\*(Critical|High|Medium|Low)\*\*")
 BODY_BADGE_SEVERITY_RE = re.compile(r"badge/(P[0-3])-")
-ALL_REVIEW_PROVIDERS = {"codex", "claude", "cursor", "opencode", "deepseek"}
-REVIEWER_PROVIDERS: dict[str, tuple[str, tuple[int, ...]]] = {
+ALL_REVIEW_PROVIDERS = {"codex", "claude", "cursor", "opencode", "deepseek", "gemini"}
+UNIFIED_API_REVIEW_PROVIDERS = ("opencode", "deepseek", "gemini")
+REVIEWER_PROVIDERS: dict[str, tuple[str | tuple[str, ...], tuple[int, ...]]] = {
     "chatgpt-codex-connector": ("codex", (0, 1, 2)),
     "chatgpt-codex-connector[bot]": ("codex", (0, 1, 2)),
     "claude[bot]": ("claude", (0,)),
     "cursor[bot]": ("cursor", (0,)),
     "pigbibi-local-ai-reviewer": ("deepseek", (0,)),
     "pigbibi-local-ai-reviewer[bot]": ("deepseek", (0,)),
-    "pigbibi-ai-reviewer[bot]": ("deepseek", (0,)),
-    "qsl-ai-reviewer[bot]": ("deepseek", (0,)),
-    "gdei-ai-reviewer[bot]": ("deepseek", (0,)),
+    "pigbibi-ai-reviewer[bot]": (UNIFIED_API_REVIEW_PROVIDERS, (0,)),
+    "qsl-ai-reviewer[bot]": (UNIFIED_API_REVIEW_PROVIDERS, (0,)),
+    "gdei-ai-reviewer[bot]": (UNIFIED_API_REVIEW_PROVIDERS, (0,)),
+    "cgl-ai-reviewer[bot]": (UNIFIED_API_REVIEW_PROVIDERS, (0,)),
     "pigbibi-opencode-reviewer[bot]": ("opencode", (0,)),
     "qsl-opencode-reviewer[bot]": ("opencode", (0,)),
     "gdei-opencode-reviewer[bot]": ("opencode", (0,)),
@@ -756,65 +758,85 @@ def policy_blocking_severity(policy: dict[str, Any] | None) -> str:
     return raw
 
 
+def _normalize_login_providers(raw: str | tuple[str, ...]) -> tuple[str, ...]:
+    return (raw,) if isinstance(raw, str) else raw
+
+
+def _resolve_receipt_provider(
+    review: dict[str, Any],
+    allowed_login_providers: tuple[str, ...],
+) -> tuple[str | None, str | None]:
+    expected_label = "/".join(allowed_login_providers)
+    if "provider" in review:
+        declared = _expect_str(review.get("provider"), strip=True)
+        declared_lower = declared.lower() if declared is not None else None
+        if declared_lower is None or declared_lower not in allowed_login_providers:
+            return None, f"AI review receipt provider does not match comment author {expected_label}"
+        return declared_lower, None
+    if len(allowed_login_providers) == 1:
+        return allowed_login_providers[0], None
+    return None, f"AI review receipt is missing provider for comment author {expected_label}"
+
+
+def _predated_receipt_provider(
+    matches: list[tuple[int, str | None]],
+    allowed_indices: tuple[int, ...],
+    allowed_login_providers: tuple[str, ...],
+) -> str | None:
+    if len(matches) != 1 or matches[0][0] not in allowed_indices or matches[0][1] is None:
+        return None
+    review = _parse_review_payload(matches[0][0], matches[0][1])
+    if not review:
+        return None
+    provider, _ = _resolve_receipt_provider(review, allowed_login_providers)
+    return provider
+
+
 def _judge_provider_receipt(
-    login_provider: str,
+    login_providers: str | tuple[str, ...],
     marker_index: int,
     raw: str | None,
     head: str,
     *,
     body: str = "",
     blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
-) -> tuple[str, str, bool | None, bool]:
+) -> tuple[str, str, bool | None, bool, str | None]:
+    allowed_login_providers = _normalize_login_providers(login_providers)
+    expected_label = "/".join(allowed_login_providers)
     if marker_index < 0:
-        return (
-            "failure",
-            f"Ambiguous or disallowed AI review receipt markers in {login_provider} comment",
-            True,
-            False,
-        )
+        msg = f"Ambiguous or disallowed AI review receipt markers in {expected_label} comment"
+        return "failure", msg, True, False, None
     if raw is None:
-        return "error", "AI review receipt is malformed or unterminated", None, False
+        return "error", "AI review receipt is malformed or unterminated", None, False, None
     review = _parse_review_payload(marker_index, raw)
     if not review:
-        return "error", "AI review receipt is not valid JSON", None, False
+        return "error", "AI review receipt is not valid JSON", None, False, None
     commit_sha = _expect_sha40(review.get("commit_sha"))
     on_head = (commit_sha == head.lower()) if commit_sha is not None else None
-    if "provider" in review:
-        declared = _expect_str(review.get("provider"), strip=True)
-        if declared is None or declared.lower() != login_provider:
-            return (
-                "failure",
-                f"AI review receipt provider does not match comment author {login_provider}",
-                on_head,
-                False,
-            )
+    resolved_provider, provider_error = _resolve_receipt_provider(review, allowed_login_providers)
+    if provider_error is not None:
+        return "failure", provider_error, on_head, False, None
     status = review.get("status")
     if status != "completed":
         status_str = _expect_str(status)
         label = status_str if status_str is not None and status_str.strip() else "not finished"
-        return "pending", f"AI review {label}", on_head, True
+        return "pending", f"AI review {label}", on_head, True, resolved_provider
     if on_head is None:
-        return "error", "AI review receipt is missing a valid commit_sha", None, False
+        return "error", "AI review receipt is missing a valid commit_sha", None, False, resolved_provider
     if not on_head:
-        return "failure", "AI review covers another commit, not this head", False, True
+        return "failure", "AI review covers another commit, not this head", False, True, resolved_provider
     unresolved = _receipt_unresolved(review)
     if unresolved is None:
-        return "failure", "AI review findings state is not reported", True, True
+        return "failure", "AI review findings state is not reported", True, True, resolved_provider
     raw_coverage = review.get("coverage")
     if marker_index in (0, 1) or raw_coverage is not None:
         coverage = _expect_str(raw_coverage, strip=True)
         if coverage is None or coverage.lower() not in COMPLETE_COVERAGE:
-            return "failure", "AI review coverage is incomplete", True, True
+            return "failure", "AI review coverage is incomplete", True, True, resolved_provider
     if unresolved is True:
-        (
-            marker_level,
-            marker_unclassified,
-            has_max_severity,
-            has_findings_list,
-            findings_count,
-        ) = _marker_severity(review)
+        marker_level, marker_unclassified, has_max_severity, has_findings_list, findings_count = _marker_severity(review)
         if marker_unclassified:
-            return "failure", "AI review still has unresolved findings on this head", True, True
+            return "failure", "AI review still has unresolved findings on this head", True, True, resolved_provider
         body_level, body_count, body_unclassified_bullet = _severity_from_body(body)
         expected_count = _receipt_unresolved_count(review)
         structured_complete = has_max_severity or (
@@ -828,14 +850,14 @@ def _judge_provider_receipt(
             and (expected_count is None or (expected_count > 0 and body_count >= expected_count))
         )
         if not (structured_complete or body_complete):
-            return "failure", "AI review still has unresolved findings on this head", True, True
+            return "failure", "AI review still has unresolved findings on this head", True, True, resolved_provider
         levels = [s for s in (marker_level, body_level) if s is not None]
         severity = min(levels) if levels else None
         threshold = SEVERITY_LEVELS.get(blocking_severity, SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY])
         if severity is not None and severity > threshold:
-            return "success", f"{login_provider} reviewed this head with advisory findings only", True, True
-        return "failure", "AI review still has unresolved findings on this head", True, True
-    return "success", f"{login_provider} reviewed this head with no unresolved findings", True, True
+            return "success", f"{resolved_provider} reviewed this head with advisory findings only", True, True, resolved_provider
+        return "failure", "AI review still has unresolved findings on this head", True, True, resolved_provider
+    return "success", f"{resolved_provider} reviewed this head with no unresolved findings", True, True, resolved_provider
 
 
 class _ProviderReceipt(NamedTuple):
@@ -862,6 +884,66 @@ class _ProviderReceipt(NamedTuple):
         return (self.parsed_ts, self.updated_at)
 
 
+def _judge_comment_markers(
+    matches: list[tuple[int, str | None]],
+    allowed_indices: tuple[int, ...],
+    allowed_login_providers: tuple[str, ...],
+    head: str,
+    body: str,
+    *,
+    base_changed_at: dt.datetime | None,
+    parsed_ts_opt: dt.datetime | None,
+    blocking_severity: str,
+) -> tuple[str, str, bool | None, bool, str | None]:
+    if base_changed_at is not None and (parsed_ts_opt is None or parsed_ts_opt < base_changed_at):
+        provider = _predated_receipt_provider(matches, allowed_indices, allowed_login_providers)
+        return "pending", "AI review predates pull request base change", False, True, provider
+    marker_index, payload_raw = (-1, None) if len(matches) > 1 or matches[0][0] not in allowed_indices else matches[0]
+    return _judge_provider_receipt(
+        allowed_login_providers, marker_index, payload_raw, head, body=body, blocking_severity=blocking_severity
+    )
+
+
+def _evaluate_provider_comment(
+    comment: dict[str, Any],
+    seq_idx: int,
+    head: str,
+    active: set[str],
+    base_changed_at: dt.datetime | None,
+    blocking_severity: str,
+) -> tuple[str, _ProviderReceipt] | None:
+    binding = REVIEWER_PROVIDERS.get(_dict_at(comment, "user").get("login", ""))
+    if not binding:
+        return None
+    allowed_login_providers = _normalize_login_providers(binding[0])
+    active_for_login = [p for p in allowed_login_providers if p in active]
+    body = comment.get("body") or ""
+    matches = _extract_receipt_markers(body) if active_for_login else []
+    if not matches:
+        return None
+    updated_at = comment.get("updated_at") or comment.get("created_at") or ""
+    parsed_cid = _expect_int(comment.get("id"))
+    parsed_ts_opt = _parse_iso_timestamp(updated_at)
+    state, note, on_head, provider_ok, resolved_provider = _judge_comment_markers(
+        matches, binding[1], allowed_login_providers, head, body,
+        base_changed_at=base_changed_at, parsed_ts_opt=parsed_ts_opt, blocking_severity=blocking_severity,
+    )
+    if resolved_provider is not None and resolved_provider not in active:
+        return None
+    receipt = _ProviderReceipt(
+        1 if on_head is not False else 0,
+        parsed_ts_opt or _EPOCH_MIN,
+        updated_at,
+        parsed_cid if parsed_cid is not None else 0,
+        seq_idx,
+        state,
+        note,
+        on_head,
+        provider_ok,
+    )
+    return resolved_provider or active_for_login[0], receipt
+
+
 def _collect_latest_provider_receipts(
     comments: list[dict[str, Any]],
     head: str,
@@ -875,56 +957,13 @@ def _collect_latest_provider_receipts(
     # receipts so a later off-head comment cannot mask current-head findings.
     latest_by_provider: dict[str, _ProviderReceipt] = {}
     for seq_idx, comment in enumerate(comments):
-        login = _dict_at(comment, "user").get("login", "")
-        binding = REVIEWER_PROVIDERS.get(login)
-        if not binding:
+        evaluated = _evaluate_provider_comment(comment, seq_idx, head, active, base_changed_at, blocking_severity)
+        if evaluated is None:
             continue
-        login_provider, allowed_indices = binding
-        if login_provider not in active:
-            continue
-        body = comment.get("body") or ""
-        matches = _extract_receipt_markers(body)
-        if not matches:
-            continue
-        updated_at = comment.get("updated_at") or comment.get("created_at") or ""
-        parsed_cid = _expect_int(comment.get("id"))
-        cid = parsed_cid if parsed_cid is not None else 0
-        parsed_ts_opt = _parse_iso_timestamp(updated_at)
-        parsed_ts = parsed_ts_opt or _EPOCH_MIN
-        if base_changed_at is not None and (parsed_ts_opt is None or parsed_ts_opt < base_changed_at):
-            state, note, on_head, provider_ok = (
-                "pending",
-                "AI review predates pull request base change",
-                False,
-                True,
-            )
-        else:
-            if len(matches) > 1 or matches[0][0] not in allowed_indices:
-                marker_index, payload_raw = -1, None
-            else:
-                marker_index, payload_raw = matches[0]
-            state, note, on_head, provider_ok = _judge_provider_receipt(
-                login_provider,
-                marker_index,
-                payload_raw,
-                head,
-                body=body,
-                blocking_severity=blocking_severity,
-            )
-        candidate = _ProviderReceipt(
-            1 if on_head is not False else 0,
-            parsed_ts,
-            updated_at,
-            cid,
-            seq_idx,
-            state,
-            note,
-            on_head,
-            provider_ok,
-        )
-        prev = latest_by_provider.get(login_provider)
+        provider, candidate = evaluated
+        prev = latest_by_provider.get(provider)
         if prev is None or candidate.priority_key > prev.priority_key:
-            latest_by_provider[login_provider] = candidate
+            latest_by_provider[provider] = candidate
     return latest_by_provider
 
 
