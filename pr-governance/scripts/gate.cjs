@@ -714,6 +714,7 @@ function unresolvedReviewerThreads(snapshot, policy) {
 
 const DEPENDABOT_UPDATE_TYPE_RE = /^\s*update-type:\s*version-update:semver-(patch|minor|major)\s*$/gmi;
 const DEPENDABOT_ZERO_MINOR_RE = /from v?0\.(\d+)\S* to v?0\.(\d+)/gi;
+const DEPENDABOT_VERSION_TRANSITION_RE = /from v?\d+(?:\.\d+)*\S* to v?\d+(?:\.\d+)*\S*/gi;
 
 function dependabotUpdateType(commits) {
   if (!Array.isArray(commits) || commits.length !== 1) return 'unknown';
@@ -727,6 +728,13 @@ function dependabotUpdateType(commits) {
   if (found.includes('minor')) {
     for (const m of msg.matchAll(DEPENDABOT_ZERO_MINOR_RE)) {
       if (m[1] !== m[2]) return 'major';
+    }
+    // For grouped minor updates, require explicit per-dependency version transitions so
+    // an unprinted 0.x breaking minor bump can never slip past the 0.x guard.
+    if (found.length > 1) {
+      const minorCount = found.filter(kind => kind === 'minor').length;
+      const transitions = [...msg.matchAll(DEPENDABOT_VERSION_TRANSITION_RE)].length;
+      if (transitions < minorCount) return 'unknown';
     }
     return 'minor';
   }

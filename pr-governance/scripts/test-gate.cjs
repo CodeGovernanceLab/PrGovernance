@@ -827,16 +827,56 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
   assert.equal(zeroMinorRes.allowed, false);
   assert.equal(zeroMinorRes.review.state, 'pending');
 
-  // Grouped Dependabot update with patch + minor entries is exempt when non-R2 and no 0.x breaking bump.
+  // Grouped all-patch update is always exempt (cannot cross 0.x minor boundary).
+  const groupedPatch = makeDep('Bump the routine-updates group with 2 updates', 'semver-patch');
+  groupedPatch.snapshot.commits[0].commit.message =
+    'Bump the routine-updates group with 2 updates\n\n---\nupdated-dependencies:\n'
+    + '- dependency-name: foo\n  update-type: version-update:semver-patch\n'
+    + '- dependency-name: bar\n  update-type: version-update:semver-patch\n';
+  const groupedPatchRes = evaluate(groupedPatch);
+  assert.equal(groupedPatchRes.dependabot.update_type, 'patch');
+  assert.equal(groupedPatchRes.allowed, true);
+  assert.equal(groupedPatchRes.review.reason, 'review_dependabot_exempt');
+
+  // Grouped patch + minor with verifiable non-0.x version transitions is exempt.
   const groupedDep = makeDep('Bump the routine-updates group with 2 updates', 'semver-patch');
   groupedDep.snapshot.commits[0].commit.message =
-    'Bump the routine-updates group with 2 updates\n\n---\nupdated-dependencies:\n'
+    'Bump the routine-updates group with 2 updates\n\nUpdates `foo` from 1.2.3 to 1.2.4\nUpdates `bar` from 2.1.0 to 2.2.0\n\n---\nupdated-dependencies:\n'
     + '- dependency-name: foo\n  update-type: version-update:semver-patch\n'
     + '- dependency-name: bar\n  update-type: version-update:semver-minor\n';
   const groupedRes = evaluate(groupedDep);
   assert.equal(groupedRes.dependabot.update_type, 'minor');
   assert.equal(groupedRes.allowed, true);
   assert.equal(groupedRes.review.reason, 'review_dependabot_exempt');
+
+  // Grouped minor containing a 0.x breaking minor bump resolves to major (not exempt).
+  const groupedZeroMinor = makeDep('Bump group with 0.x minor', 'semver-minor');
+  groupedZeroMinor.snapshot.commits[0].commit.message =
+    'Bump group with 0.x minor\n\nUpdates `foo` from 0.2.0 to 0.3.0\nUpdates `bar` from 1.1.0 to 1.1.1\n\n---\nupdated-dependencies:\n'
+    + '- dependency-name: foo\n  update-type: version-update:semver-minor\n'
+    + '- dependency-name: bar\n  update-type: version-update:semver-patch\n';
+  const groupedZeroRes = evaluate(groupedZeroMinor);
+  assert.equal(groupedZeroRes.dependabot.update_type, 'major');
+  assert.equal(groupedZeroRes.allowed, false);
+  assert.equal(groupedZeroRes.review.state, 'pending');
+
+  // Grouped minor without explicit version transitions fails closed to unknown (not exempt).
+  const groupedOpaqueMinor = makeDep('Bump group without version text', 'semver-minor');
+  groupedOpaqueMinor.snapshot.commits[0].commit.message =
+    'Bump group without version text\n\n---\nupdated-dependencies:\n'
+    + '- dependency-name: foo\n  update-type: version-update:semver-patch\n'
+    + '- dependency-name: bar\n  update-type: version-update:semver-minor\n';
+  const groupedOpaqueRes = evaluate(groupedOpaqueMinor);
+  assert.equal(groupedOpaqueRes.dependabot.update_type, 'unknown');
+  assert.equal(groupedOpaqueRes.allowed, false);
+  assert.equal(groupedOpaqueRes.review.state, 'pending');
+
+  // Missing update-type lines in updated-dependencies block fails closed to unknown.
+  const emptyDep = makeDep('Bump something', 'semver-patch');
+  emptyDep.snapshot.commits[0].commit.message = 'Bump something\n\n---\nupdated-dependencies:\n- dependency-name: foo\n';
+  const emptyRes = evaluate(emptyDep);
+  assert.equal(emptyRes.dependabot.update_type, 'unknown');
+  assert.equal(emptyRes.allowed, false);
 
   // Grouped update containing any major entry still requires AI review.
   const groupedMajor = makeDep('Bump group with major', 'semver-patch');
