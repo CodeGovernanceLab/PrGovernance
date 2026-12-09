@@ -282,29 +282,36 @@ def _raw_request(
     return json.loads(raw), headers
 
 
-def request_diff(path: str) -> str | None:
-    try:
-        payload, _ = _raw_request(
-            "GET",
-            path,
-            allow=(404, 406, 422),
-            accept="application/vnd.github.v3.diff",
-            raw_text=True,
-        )
-    except ApiError:
-        return None
-    return payload if isinstance(payload, str) and payload else None
-
-
 def request(
     method: str,
     path: str,
     body: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
     allow: tuple[int, ...] = (),
+    accept: str = "application/vnd.github+json",
+    raw_text: bool = False,
 ) -> Any:
-    payload, _ = _raw_request(method, path, body=body, params=params, allow=allow)
+    payload, _ = _raw_request(
+        method,
+        path,
+        body=body,
+        params=params,
+        allow=allow,
+        accept=accept,
+        raw_text=raw_text,
+    )
     return payload
+
+
+def request_diff(path: str) -> str | None:
+    payload = request(
+        "GET",
+        path,
+        allow=(404, 406, 422),
+        accept="application/vnd.github.v3.diff",
+        raw_text=True,
+    )
+    return payload if isinstance(payload, str) and payload else None
 
 
 def paginate(path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -1609,6 +1616,38 @@ def _hydrate_zero_change_sizes(repo: str, files: list[dict[str, Any]], symlink_s
         file["_size"] = blob.get("size") if blob is not None else None
 
 
+def _unquote_git_diff_path(raw_path: str, prefix: str) -> str | None:
+    """Parse an unquoted or C-quoted Git diff path with the expected a/ or b/ prefix."""
+    path = raw_path
+    if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
+        inner = path[1:-1]
+        out = bytearray()
+        idx = 0
+        escapes = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+        while idx < len(inner):
+            ch = inner[idx]
+            if ch != "\\" or idx + 1 >= len(inner):
+                out.extend(ch.encode("utf-8"))
+                idx += 1
+                continue
+            nxt = inner[idx + 1]
+            if nxt in escapes:
+                out.append(escapes[nxt])
+                idx += 2
+            elif idx + 3 < len(inner) and all(c in "01234567" for c in inner[idx + 1 : idx + 4]):
+                out.append(int(inner[idx + 1 : idx + 4], 8))
+                idx += 4
+            else:
+                return None
+        try:
+            path = out.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if not path.startswith(prefix):
+        return None
+    return path[len(prefix) :]
+
+
 def _parse_unified_diff_patches(diff_text: str) -> dict[str, str]:
     """Extract per-file hunk bodies matching GitHub's files endpoint patch format."""
     patches: dict[str, str] = {}
@@ -1620,10 +1659,14 @@ def _parse_unified_diff_patches(diff_text: str) -> dict[str, str]:
         filename: str | None = None
         hunk_start: int | None = None
         for idx, line in enumerate(lines):
-            if line.startswith("+++ b/"):
-                filename = line[6:]
-            elif line.startswith("--- a/") and filename is None:
-                filename = line[6:]
+            if line.startswith("+++ "):
+                parsed = _unquote_git_diff_path(line[4:], "b/")
+                if parsed is not None:
+                    filename = parsed
+            elif line.startswith("--- ") and filename is None:
+                parsed = _unquote_git_diff_path(line[4:], "a/")
+                if parsed is not None:
+                    filename = parsed
             elif line.startswith("@@ "):
                 hunk_start = idx
                 break

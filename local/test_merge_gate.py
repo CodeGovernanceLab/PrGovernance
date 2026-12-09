@@ -552,7 +552,6 @@ class EvaluatePolicyTests(unittest.TestCase):
                 return None
 
             with mock.patch.object(gate, "request", side_effect=fake_request), \
-                 mock.patch.object(gate, "request_diff", return_value=None), \
                  mock.patch.object(gate, "load_policy", return_value=policy), \
                  mock.patch.object(gate, "verify_script", return_value=None), \
                  mock.patch.object(gate, "shared_head", return_value=False), \
@@ -1353,6 +1352,51 @@ class FullDiffFallbackTests(unittest.TestCase):
             gate._hydrate_truncated_patches("o/r", "base123", "head456", files, set())
         self.assertFalse(gate.complete_patch(files[0]))
         self.assertEqual(gate.unscanned_text(files), ["data/texts.json"])
+
+    def test_hydrate_truncated_patches_replaces_non_empty_partial_hunk(self):
+        full_diff = (
+            "diff --git a/data/texts.json b/data/texts.json\n"
+            "--- a/data/texts.json\n"
+            "+++ b/data/texts.json\n"
+            "@@ -1,2 +1,2 @@\n"
+            "-line1\n"
+            "+line1_new\n"
+            "@@ -10,2 +10,2 @@\n"
+            "-line2\n"
+            "+line2_new\n"
+        )
+        partial_patch = "@@ -1,2 +1,2 @@\n-line1\n+line1_new"
+        files = [{
+            "filename": "data/texts.json",
+            "status": "modified",
+            "additions": 2,
+            "deletions": 2,
+            "changes": 4,
+            "patch": partial_patch,
+        }]
+        self.assertFalse(gate.complete_patch(files[0]))
+        with mock.patch.object(gate, "request", return_value=full_diff) as mock_req:
+            gate._hydrate_truncated_patches("o/r", "base123", "head456", files, set())
+        self.assertTrue(gate.complete_patch(files[0]))
+        self.assertEqual(gate.unscanned_text(files), [])
+        self.assertEqual(mock_req.call_args.kwargs["accept"], "application/vnd.github.v3.diff")
+        self.assertTrue(mock_req.call_args.kwargs["raw_text"])
+
+    def test_hydrate_truncated_patches_unquotes_git_paths(self):
+        # UTF-8 for "数据/a b.json": \346\225\260\346\215\256/a b.json
+        diff_text = (
+            'diff --git "a/\\346\\225\\260\\346\\215\\256/a b.json" "b/\\346\\225\\260\\346\\215\\256/a b.json"\n'
+            '--- "a/\\346\\225\\260\\346\\215\\256/a b.json"\n'
+            '+++ "b/\\346\\225\\260\\346\\215\\256/a b.json"\n'
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+        )
+        files = [{"filename": "数据/a b.json", "status": "modified", "additions": 1, "deletions": 1, "changes": 2}]
+        with mock.patch.object(gate, "request", return_value=diff_text):
+            gate._hydrate_truncated_patches("o/r", "base123", "head456", files, set())
+        self.assertTrue(gate.complete_patch(files[0]))
+        self.assertEqual(gate.unscanned_text(files), [])
 
 
 if __name__ == "__main__":
