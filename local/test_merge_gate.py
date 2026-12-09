@@ -1398,6 +1398,13 @@ class FullDiffFallbackTests(unittest.TestCase):
         self.assertTrue(gate.complete_patch(files[0]))
         self.assertEqual(gate.unscanned_text(files), [])
 
+    def test_hydrate_truncated_patches_fails_closed_when_request_raises_api_error(self):
+        files = [{"filename": "data/texts.json", "status": "modified", "additions": 1, "deletions": 1, "changes": 2}]
+        with mock.patch.object(gate, "request", side_effect=gate.ApiError(500, "upstream error")):
+            gate._hydrate_truncated_patches("o/r", "base123", "head456", files, set())
+        self.assertFalse(gate.complete_patch(files[0]))
+        self.assertEqual(gate.unscanned_text(files), ["data/texts.json"])
+
 
 if __name__ == "__main__":
     unittest.main()

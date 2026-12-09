@@ -304,13 +304,16 @@ def request(
 
 
 def request_diff(path: str) -> str | None:
-    payload = request(
-        "GET",
-        path,
-        allow=(404, 406, 422),
-        accept="application/vnd.github.v3.diff",
-        raw_text=True,
-    )
+    try:
+        payload = request(
+            "GET",
+            path,
+            allow=(404, 406, 422),
+            accept="application/vnd.github.v3.diff",
+            raw_text=True,
+        )
+    except ApiError:
+        return None
     return payload if isinstance(payload, str) and payload else None
 
 
