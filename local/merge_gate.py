@@ -240,6 +240,8 @@ def _raw_request(
     body: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
     allow: tuple[int, ...] = (),
+    accept: str = "application/vnd.github+json",
+    raw_text: bool = False,
 ) -> tuple[Any, dict[str, str]]:
     global TOKEN
     if TOKEN is None:
@@ -253,7 +255,7 @@ def _raw_request(
         data=data,
         method=method,
         headers={
-            "Accept": "application/vnd.github+json",
+            "Accept": accept,
             "Authorization": f"Bearer {TOKEN}",
             "User-Agent": USER_AGENT,
             "X-GitHub-Api-Version": "2022-11-28",
@@ -275,7 +277,23 @@ def _raw_request(
         raise ApiError(exc.code, detail) from exc
     if not raw:
         return None, headers
+    if raw_text:
+        return raw.decode("utf-8", "replace"), headers
     return json.loads(raw), headers
+
+
+def request_diff(path: str) -> str | None:
+    try:
+        payload, _ = _raw_request(
+            "GET",
+            path,
+            allow=(404, 406, 422),
+            accept="application/vnd.github.v3.diff",
+            raw_text=True,
+        )
+    except ApiError:
+        return None
+    return payload if isinstance(payload, str) and payload else None
 
 
 def request(
@@ -1591,6 +1609,56 @@ def _hydrate_zero_change_sizes(repo: str, files: list[dict[str, Any]], symlink_s
         file["_size"] = blob.get("size") if blob is not None else None
 
 
+def _parse_unified_diff_patches(diff_text: str) -> dict[str, str]:
+    """Extract per-file hunk bodies matching GitHub's files endpoint patch format."""
+    patches: dict[str, str] = {}
+    sections = re.split(r"(?m)^(?=diff --git )", diff_text)
+    for section in sections:
+        if not section.startswith("diff --git "):
+            continue
+        lines = section.split("\n")
+        filename: str | None = None
+        hunk_start: int | None = None
+        for idx, line in enumerate(lines):
+            if line.startswith("+++ b/"):
+                filename = line[6:]
+            elif line.startswith("--- a/") and filename is None:
+                filename = line[6:]
+            elif line.startswith("@@ "):
+                hunk_start = idx
+                break
+        if filename and hunk_start is not None:
+            if filename in patches:
+                patches[filename] = ""
+            else:
+                patches[filename] = "\n".join(lines[hunk_start:]).rstrip("\n")
+    return {name: patch for name, patch in patches.items() if patch}
+
+
+def _hydrate_truncated_patches(
+    repo: str, base_head: str, head: str, files: list[dict[str, Any]], symlink_set: set[str]
+) -> None:
+    """Backfill patches omitted by GitHub's JSON files endpoint using the compare diff."""
+    need_patch = [
+        file
+        for file in files
+        if file.get("filename") not in symlink_set
+        and not complete_patch(file)
+        and (file.get("changes") or 0) > 0
+        and Path(file.get("filename") or "").suffix.lower() not in BINARY_EXTENSIONS
+    ]
+    if not need_patch or not base_head or not head:
+        return
+    diff_text = request_diff(f"/repos/{repo}/compare/{base_head}...{head}")
+    if not diff_text:
+        return
+    patches = _parse_unified_diff_patches(diff_text)
+    for file in need_patch:
+        fname = file.get("filename")
+        if isinstance(fname, str) and fname in patches:
+            file["patch"] = patches[fname]
+
+
 def _evaluate_checks(
     repo: str,
     head: str,
@@ -1653,6 +1721,7 @@ def _evaluate_diff_and_tree(
     if not tree_ok:
         reasons.append("Cannot verify Git tree modes for changed files")
     _hydrate_zero_change_sizes(repo, files, set(symlinks))
+    _hydrate_truncated_patches(repo, base_head, head, files, set(symlinks))
     return base_head, comparison, files, symlinks, tree_ok, reasons
 
 
