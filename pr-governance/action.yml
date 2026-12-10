@@ -2,8 +2,12 @@ name: PR governance
 description: Evaluate pull request governance evidence, request an AI review, or scan for secrets.
 inputs:
   mode:
-    description: "gate, nudge or scan"
+    description: "gate, nudge, scan or scope"
     required: true
+  max-data-lines:
+    description: "Changed-line threshold for large data files in scope mode"
+    required: false
+    default: "500"
   full-history:
     description: "Scan every fetched branch and its complete history"
     required: false
@@ -95,3 +99,24 @@ runs:
         path: ${{ runner.temp }}/secret-summary.json
         if-no-files-found: error
         retention-days: 3
+
+    - name: Check pull request code vs large data scope split
+      if: inputs.mode == 'scope'
+      shell: bash
+      env:
+        GOVERNANCE_ACTION_PATH: ${{ github.action_path }}
+        MAX_DATA_LINES: ${{ inputs.max-data-lines }}
+      run: |
+        set -euo pipefail
+        base="$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH")"
+        head="$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH")"
+        if [[ -z "$base" || -z "$head" ]]; then
+          echo "pr-scope: skipped (not a pull_request event)"
+          exit 0
+        fi
+        allow="$(jq -r 'if any(.pull_request.labels[]?; .name == "allow-mixed-diff") then "1" else "0" end' "$GITHUB_EVENT_PATH")"
+        ALLOW_MIXED_DIFF="$allow" python3 "$GOVERNANCE_ACTION_PATH/scripts/pr_scope.py" \
+          --repo-dir "$GITHUB_WORKSPACE" \
+          --base "$base" \
+          --head "$head" \
+          --max-data-lines "$MAX_DATA_LINES"
