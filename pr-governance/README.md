@@ -81,12 +81,13 @@ organization community-health files.
 
 | Path | Purpose |
 | --- | --- |
-| `action.yml` | `mode: gate`, `nudge` or `scan` |
+| `action.yml` | `mode: gate`, `nudge`, `scan` or `scope` |
 | `scripts/gate.cjs` | classification, evidence and verdict |
 | `scripts/runner.cjs` | collection, status publication, label recording |
 | `scripts/main.cjs` | trusted policy loading and mode dispatch |
 | `scripts/nudge.cjs` | one review request per head |
 | `scripts/secret_scan.py` | range, history baseline and artifact scans |
+| `scripts/pr_scope.py` | reject pull requests mixing code with large data diffs |
 | `scripts/install-gitleaks.sh` | checksum-verified Gitleaks 8.30.1 |
 | `.gitleaks.toml` | organization rules and narrow synthetic allowlists |
 | `policy.schema.json` | `pr-governance/v3` schema |
@@ -107,13 +108,14 @@ organization community-health files.
    `__GOVERNANCE_REPO__` with `CodeGovernanceLab/PrGovernance` and
    `__GOVERNANCE_SHA__` with the full 40-character commit SHA from
    `CodeGovernanceLab/PrGovernance` `main`. `scripts/init_repo.py` no longer
-   scaffolds a review-request workflow. `templates/review-nudge.yml` remains
-   available for a repository that still wants the scheduled request; if it is
-   copied, keep its `pull-requests: write` and `issues: write` permissions,
-   because posting the review request comment on a pull request needs both.
-   Copy `templates/pr-review-signal.yml` unchanged as well: review events on
-   fork and Dependabot pull requests get a read-only token, so the gate is
-   started by that workflow's completion instead.
+   scaffolds a review-request workflow. `templates/pr-scope.yml` is the opt-in
+   caller for `mode: scope`. `templates/review-nudge.yml`
+   remains available for a repository that still wants the scheduled request;
+   if it is copied, keep its `pull-requests: write` and `issues: write`
+   permissions, because posting the review request comment on a pull request
+   needs both. Copy `templates/pr-review-signal.yml` unchanged as well: review
+   events on fork and Dependabot pull requests get a read-only token, so the
+   gate is started by that workflow's completion instead.
 3. Add the required contexts to branch protection on the default branch:
    `pr-template`, `ai-review`, `risk-gate`, `Gitleaks`, and the repository's
    own checks. Keep `strict` (require branches to be up to date) and
@@ -204,6 +206,18 @@ action: the consumer must first adopt the reviewed fixed action revision.
   the first week of a migration.
 - `local` — publish nothing. Used by the private-repository track, where branch
   protection is unavailable.
+
+## Scope splitting
+
+`mode: scope` is opt-in. It fails when a pull request changes code files and
+also updates a data file by at least `max-data-lines` (default `500`) or touches
+a binary data file, so AI review keeps complete coverage.
+
+Apply the `allow-mixed-diff` label only when the changes are genuinely coupled.
+The action tries to deepen and fetch the event SHAs itself, but callers should
+check out `fetch-depth: 0` (as `templates/pr-scope.yml` does); a checkout
+without the base, head or their merge base fails with an actionable error
+instead of a traceback.
 
 ## Changing the shared action
 

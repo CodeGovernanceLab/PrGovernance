@@ -1,0 +1,27 @@
+name: PR scope
+
+# Copy to .github/workflows/pr-scope.yml and replace __GOVERNANCE_REPO__ and
+# __GOVERNANCE_SHA__. The job name is the required status check context; keep it
+# as `PR scope`. Full history is checked out so the base, head and merge base
+# are available for the code-versus-large-data split.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    name: PR scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check code versus large data scope
+        uses: __GOVERNANCE_REPO__/pr-governance@__GOVERNANCE_SHA__
+        with:
+          mode: scope

@@ -7,7 +7,8 @@ partial``) and stalls Autoland. This check fails closed when a pull request
 contains both code files and large data files unless explicitly exempted.
 
 Usage:
-  agentops-pr-scope --base <sha> --head <sha> [--max-data-lines 500] [--allow-mixed]
+  python3 pr-governance/scripts/pr_scope.py --base <sha> --head <sha>
+      [--max-data-lines 500] [--allow-mixed]
 """
 from __future__ import annotations
 
@@ -109,7 +110,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--max-data-lines",
         type=int,
-        default=int(os.environ.get("AGENTOPS_MAX_DATA_LINES") or 500),
+        default=int(os.environ.get("PR_SCOPE_MAX_DATA_LINES") or 500),
         help="Changed-line threshold for large data files (default: 500)",
     )
     parser.add_argument(
