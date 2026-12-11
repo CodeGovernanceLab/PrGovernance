@@ -449,6 +449,10 @@ test('an allowlisted action bump is not high risk, a different workflow still is
     additions: 2, deletions: 1,
     patch: '@@ -1,2 +1,2 @@\n-      - uses: actions/checkout@v5\n+      - uses: actions/checkout@v6\n+      if: false' }]);
   assert.equal(evaluate(extra).tier, 'R2');
+  const human = build([bump('.github/workflows/ci.yml')]);
+  human.snapshot.pr.user = { id: 7, login: 'author' };
+  assert.equal(evaluate(human).tier, 'R2');
+});
 
 test('a verified dependency bump confined to a declared manifest is not high risk', () => {
   const commits = [{ author: { login: 'dependabot[bot]' }, committer: { login: 'web-flow' },
@@ -487,10 +491,6 @@ test('a verified governance action repin is not high risk in any workflow', () =
   assert.equal(evaluate(build(governance)).tier, 'R1');
   const other = repin('.github/workflows/release.yml', 'actions/checkout');
   assert.equal(evaluate(build(other)).tier, 'R2');
-});
-  const human = build([bump('.github/workflows/ci.yml')]);
-  human.snapshot.pr.user = { id: 7, login: 'author' };
-  assert.equal(evaluate(human).tier, 'R2');
 });
 
 test('Dependabot template exemption follows the policy flag', () => {
