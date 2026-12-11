@@ -2,7 +2,7 @@
 
 ## What this repository is
 
-Shared PR governance, secret scanning, workflow linting, and file-size ratchet controls for repositories across organizations.
+Shared PR governance, secret scanning, workflow linting, and file-size ratchet, and secret-naming advisory controls for repositories across organizations.
 
 ## Stack
 
