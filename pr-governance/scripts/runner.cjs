@@ -233,6 +233,28 @@ async function readDependabotPolicy(github, repo, ref) {
   }
 }
 
+// A Dependabot repin in a workflow that is unprivileged at the PR head needs no
+// clearing label, as if the repository had listed it in action_files. This is
+// judged per evaluation, so a workflow that later gains a secret loses it.
+async function withUnprivilegedWorkflows(github, repo, pr, files, declared) {
+  if (pr.user?.login !== 'dependabot[bot]') return declared;
+  const candidates = files.filter(file => file.status === 'modified' && !file.previous_filename
+    && /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file.filename)
+    && !(declared?.action_files || []).includes(file.filename));
+  const found = [];
+  for (const file of candidates) {
+    try {
+      const { data } = await github.rest.repos.getContent({ ...repo, path: file.filename, ref: pr.head.sha });
+      if (data?.type !== 'file' || typeof data.content !== 'string') continue;
+      if (gate.unprivilegedWorkflow(Buffer.from(data.content, 'base64').toString('utf8'))) found.push(file.filename);
+    } catch {
+      // Unreadable content grants nothing.
+    }
+  }
+  if (!found.length) return declared;
+  return { action_files: [...(declared?.action_files || []), ...found].sort(), files: declared?.files || [] };
+}
+
 async function collect(github, context, number, policyCommit) {
   const repo = context.repo;
   const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: number });
@@ -246,6 +268,7 @@ async function collect(github, context, number, policyCommit) {
     readThreads(github, repo, number),
     readDependabotPolicy(github, repo, policyCommit),
   ]);
+  const effectiveDependabotPolicy = await withUnprivilegedWorkflows(github, repo, pr, files, dependabotPolicy);
   return {
     repository: `${repo.owner}/${repo.repo}`,
     policyCommit,
@@ -256,7 +279,7 @@ async function collect(github, context, number, policyCommit) {
     timeline,
     statuses,
     threads,
-    dependabotPolicy,
+    dependabotPolicy: effectiveDependabotPolicy,
     complete: true,
   };
 }

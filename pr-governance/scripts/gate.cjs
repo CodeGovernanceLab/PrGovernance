@@ -322,6 +322,29 @@ function pathTier(path, policy) {
 
 const isWorkflowPath = path => path.startsWith('.github/workflows/');
 
+// A workflow is unprivileged when it can reach no credential and no write scope:
+// explicit top-level permissions with no write, no secrets context except
+// secrets.GITHUB_TOKEN, no environment, no OIDC, no privileged triggers, and every
+// remote action pinned. Matching is deliberately broad: a false "privileged" only
+// sends a Dependabot repin to the owner.
+const PRIVILEGED_WORKFLOW = [
+  /\bsecrets\b(?!\.GITHUB_TOKEN\b)/,
+  /^\s*environment\s*:/m,
+  /\bid-token\b/,
+  /\b(?:pull_request_target|workflow_run)\b/,
+  /\bwrite-all\b|[\s{,][a-z-]+\s*:\s*['"]?write\b/,
+];
+function unprivilegedWorkflow(text) {
+  if (typeof text !== 'string' || !/^permissions\s*:/m.test(text)) return false;
+  if (PRIVILEGED_WORKFLOW.some(re => re.test(text))) return false;
+  for (const m of text.matchAll(/^\s*(?:-\s*)?uses\s*:\s*['"]?([^'"\s#]+)/gm)) {
+    const ref = m[1];
+    if (ref.startsWith('./')) continue;
+    if (ref.startsWith('docker://') ? !ref.includes('@sha256:') : !/^[^@]+@[0-9a-f]{40}$/.test(ref)) return false;
+  }
+  return true;
+}
+
 function isCoreOwnerPath(path) {
   const lowered = path.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
   return lowered.startsWith('.github/workflows/')
@@ -1045,5 +1068,5 @@ module.exports = {
   pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
   reviewerEvidence, dependabotEvidence, labelEvidence, templateVerdict, evaluate,
-  isBaseDriftRelevant,
+  isBaseDriftRelevant, unprivilegedWorkflow,
 };
