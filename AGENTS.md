@@ -21,6 +21,7 @@ Shared PR governance, secret scanning, workflow linting, and file-size ratchet c
 ```bash
 node --test pr-governance/scripts/test-*.cjs
 PYTHONPATH=pr-governance/scripts python3 -m unittest discover -s pr-governance/scripts -p 'test_file_size_ratchet.py' -v
+PYTHONPATH=pr-governance/scripts python3 -m unittest discover -s pr-governance/scripts -p 'test_pr_scope.py' -v
 python3 local/check_hygiene.py
 actionlint .github/workflows/*.yml
 ```

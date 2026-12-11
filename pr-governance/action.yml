@@ -2,8 +2,12 @@ name: PR governance
 description: Evaluate pull request governance evidence, request an AI review, or scan for secrets.
 inputs:
   mode:
-    description: "gate, nudge or scan"
+    description: "gate, nudge, scan or scope"
     required: true
+  max-data-lines:
+    description: "Changed-line threshold for large data files in scope mode"
+    required: false
+    default: "500"
   full-history:
     description: "Scan every fetched branch and its complete history"
     required: false
@@ -95,3 +99,58 @@ runs:
         path: ${{ runner.temp }}/secret-summary.json
         if-no-files-found: error
         retention-days: 3
+
+    - name: Check pull request code vs large data scope split
+      if: inputs.mode == 'scope'
+      shell: bash
+      env:
+        GOVERNANCE_ACTION_PATH: ${{ github.action_path }}
+        MAX_DATA_LINES: ${{ inputs.max-data-lines }}
+        BASE_REF: ${{ github.base_ref }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        base="$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH")"
+        head="$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH")"
+        if [[ -z "$base" || -z "$head" ]]; then
+          echo "pr-scope: skipped (not a pull_request event)"
+          exit 0
+        fi
+        has_commit() {
+          git -C "$GITHUB_WORKSPACE" cat-file -e "$1^{commit}" 2>/dev/null
+        }
+        # A default actions/checkout (fetch-depth: 1) holds only the merge
+        # commit, so the event SHAs and their merge base may be absent. Deepen
+        # and fetch them before the three-dot diff; callers with full history
+        # skip both calls.
+        if [[ "$(git -C "$GITHUB_WORKSPACE" rev-parse --is-shallow-repository 2>/dev/null || echo false)" == "true" ]]; then
+          git -C "$GITHUB_WORKSPACE" fetch --no-tags --quiet --unshallow origin 2>/dev/null || true
+        fi
+        fetch_commit() {
+          local sha="$1" fallback_ref="$2"
+          has_commit "$sha" && return 0
+          git -C "$GITHUB_WORKSPACE" fetch --no-tags --quiet origin "$sha" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" fetch --no-tags --quiet origin "$fallback_ref" 2>/dev/null || true
+        }
+        if [[ -n "${BASE_REF:-}" ]]; then
+          fetch_commit "$base" "refs/heads/$BASE_REF"
+        else
+          fetch_commit "$base" "$base"
+        fi
+        if [[ -n "${PR_NUMBER:-}" ]]; then
+          fetch_commit "$head" "refs/pull/$PR_NUMBER/head"
+        else
+          fetch_commit "$head" "$head"
+        fi
+        if ! has_commit "$base" || ! has_commit "$head" || \
+          ! git -C "$GITHUB_WORKSPACE" merge-base "$base" "$head" >/dev/null 2>&1; then
+          echo "pr-scope: cannot diff $base...$head in $GITHUB_WORKSPACE." >&2
+          echo "pr-scope: checkout the pull request history with fetch-depth: 0 and retry." >&2
+          exit 1
+        fi
+        allow="$(jq -r 'if any(.pull_request.labels[]?; .name == "allow-mixed-diff") then "1" else "0" end' "$GITHUB_EVENT_PATH")"
+        ALLOW_MIXED_DIFF="$allow" python3 "$GOVERNANCE_ACTION_PATH/scripts/pr_scope.py" \
+          --repo-dir "$GITHUB_WORKSPACE" \
+          --base "$base" \
+          --head "$head" \
+          --max-data-lines "$MAX_DATA_LINES"
