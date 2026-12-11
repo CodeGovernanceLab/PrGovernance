@@ -324,20 +324,21 @@ const isWorkflowPath = path => path.startsWith('.github/workflows/');
 
 // A workflow is unprivileged when it can reach no credential and no write scope:
 // explicit top-level permissions with no write, no secrets context except
-// secrets.GITHUB_TOKEN, no environment, no OIDC, no privileged triggers, and every
-// remote action pinned. Matching is deliberately broad: a false "privileged" only
+// secrets.GITHUB_TOKEN, no environment, no OIDC, no privileged triggers, no
+// self-hosted runner, and every remote action pinned. Matching is deliberately broad: a false "privileged" only
 // sends a Dependabot repin to the owner.
 const PRIVILEGED_WORKFLOW = [
   /\bsecrets\b(?!\.GITHUB_TOKEN\b)/,
-  /^\s*environment\s*:/m,
+  /(?:^|[\s{,])['"]?environment['"]?\s*:/m,
+  /\bself-hosted\b/,
   /\bid-token\b/,
   /\b(?:pull_request_target|workflow_run)\b/,
-  /\bwrite-all\b|[\s{,][a-z-]+\s*:\s*['"]?write\b/,
+  /\bwrite-all\b|[\s{,]['"]?[a-z-]+['"]?\s*:\s*['"]?write\b/,
 ];
 function unprivilegedWorkflow(text) {
   if (typeof text !== 'string' || !/^permissions\s*:/m.test(text)) return false;
   if (PRIVILEGED_WORKFLOW.some(re => re.test(text))) return false;
-  for (const m of text.matchAll(/^\s*(?:-\s*)?uses\s*:\s*['"]?([^'"\s#]+)/gm)) {
+  for (const m of text.matchAll(/(?:^|[\s{,])['"]?uses['"]?\s*:\s*['"]?([^'"\s#,}]+)/gm)) {
     const ref = m[1];
     if (ref.startsWith('./')) continue;
     if (ref.startsWith('docker://') ? !ref.includes('@sha256:') : !/^[^@]+@[0-9a-f]{40}$/.test(ref)) return false;

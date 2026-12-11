@@ -51,7 +51,7 @@ the repository lists in `.github/scripts/dependabot-policy.json` under `files`
 is R1. A verified repin in a workflow that is unprivileged at the PR head is R1 as
 well, without listing it: explicit top-level `permissions` with no write scope, no
 `secrets` context except `secrets.GITHUB_TOKEN`, no environment, OIDC,
-`pull_request_target` or `workflow_run`, and every remote `uses:` pinned. This is
+`pull_request_target`, `workflow_run` or self-hosted runner, and every remote `uses:` pinned. This is
 judged on every evaluation, so a workflow that gains a secret loses the exemption.
 
 A repin of `CodeGovernanceLab/PrGovernance` itself is R1 in any workflow: the gate cannot

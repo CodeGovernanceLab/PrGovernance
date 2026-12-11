@@ -252,7 +252,7 @@ async function withUnprivilegedWorkflows(github, repo, pr, files, declared) {
     }
   }
   if (!found.length) return declared;
-  return { action_files: [...(declared?.action_files || []), ...found].sort(), files: declared?.files || [] };
+  return { files: [], ...declared, action_files: [...(declared?.action_files || []), ...found].sort() };
 }
 
 async function collect(github, context, number, policyCommit) {
