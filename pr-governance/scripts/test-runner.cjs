@@ -682,6 +682,27 @@ test('an immutable comparison and both Git objects prove a binary deletion', asy
     Array(2).fill([BASE, HEAD, `${BASE}:assets/example.png`, `${HEAD}:assets/example.png`]));
 });
 
+function emptyDeletion(sha = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', index = 'e69de29bb') {
+  const filename = 'src/pkg/__init__.py';
+  const file = { filename, status: 'removed', sha, additions: 0, deletions: 0 };
+  const m = mock(receiptMarker(fixture({ files: [file] })));
+  m.github.rest.repos.compareCommitsWithBasehead = async () => ({
+    data: `diff --git a/${filename} b/${filename}\ndeleted file mode 100644\nindex ${index}..000000000\n` });
+  return m;
+}
+
+test('removing an empty file is proven by the fixed empty blob id', async () => {
+  const m = emptyDeletion();
+  await runMock(m);
+  assert.deepEqual(states(m), [['pr-template', 'success'], ['ai-review', 'success'], ['risk-gate', 'success']]);
+});
+
+test('a patchless removal whose blob is not empty fails closed', async () => {
+  const m = emptyDeletion('d'.repeat(40), 'ddddddddd');
+  const result = await runMock(m);
+  assert.equal(result.failures[0].message, 'DIFF_EVIDENCE_INVALID');
+});
+
 test('a truncated large binary blob with null isBinary still proves a binary deletion', async () => {
   const { m, repository } = binaryDeletion('fonts/NotoSansMonoCJKsc-Regular.otf');
   repository.oldFile.isBinary = null;
