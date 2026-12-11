@@ -427,6 +427,35 @@ test('dependabot detection requires bot author, web-flow committer and a verifie
   }
 });
 
+test('unprivilegedWorkflow accepts only read-only, secret-free, pinned workflows', () => {
+  const pin = 'a'.repeat(40);
+  const base = `name: t\non: [pull_request]\npermissions:\n  contents: read\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@${pin}\n      - run: make test\n`;
+  assert.equal(gate.unprivilegedWorkflow(base), true);
+  assert.equal(gate.unprivilegedWorkflow(base + '        env:\n          T: ${{ secrets.GITHUB_TOKEN }}\n'), true);
+  for (const text of [
+    base + '        env:\n          K: ${{ secrets.API_KEY }}\n',
+    base + "        env:\n          K: ${{ secrets['API_KEY'] }}\n",
+    base + "      - run: echo '${{ toJSON(secrets) }}'\n",
+    base.replace('    runs-on', '    environment: prod\n    runs-on'),
+    base.replace('contents: read', 'contents: read\n  id-token: write'),
+    base.replace('contents: read', 'contents: write'),
+    base.replace('permissions:\n  contents: read\n', 'permissions: {contents: write}\n'),
+    base.replace('permissions:\n  contents: read\n', 'permissions: { "contents": "write" }\n'),
+    base.replace('permissions:\n  contents: read\n', "permissions: {'contents': 'write'}\n"),
+    base.replace('contents: read', '"contents": write'),
+    base.replace('    runs-on: ubuntu-latest', '    permissions: { "pull-requests": write }\n    runs-on: ubuntu-latest'),
+    base.replace('    runs-on: ubuntu-latest', '    runs-on: ubuntu-latest\n    "environment": prod'),
+    base.replace('jobs:\n', 'jobs:\n  d: {runs-on: ubuntu-latest, environment: prod}\n'),
+    base.replace('ubuntu-latest', '[self-hosted, linux]'),
+    base + '      - {uses: actions/cache@v4}\n',
+    base.replace('[pull_request]', '[pull_request_target]'),
+    base.replace('permissions:\n  contents: read\n', ''),
+    base.replace(`@${pin}`, '@v4'),
+    base + '      - uses: docker://alpine:3\n',
+    null,
+  ]) assert.equal(gate.unprivilegedWorkflow(text), false);
+});
+
 test('an allowlisted action bump is not high risk, a different workflow still is', () => {
   const bump = path => ({ filename: path, status: 'modified', sha: 'd'.repeat(40), additions: 1, deletions: 1,
     patch: '@@ -1 +1 @@\n-      - uses: actions/checkout@v5\n+      - uses: actions/checkout@v6' });

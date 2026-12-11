@@ -240,6 +240,33 @@ test('a verified dependabot manifest bump merges without a clearing label', asyn
   assert.equal(m.failures.length, 0);
 });
 
+function dependabotRepin(workflowText) {
+  const pin = n => String(n).repeat(40);
+  const file = { filename: '.github/workflows/docs.yml', status: 'modified', sha: 'd'.repeat(40), additions: 1, deletions: 1,
+    patch: `@@ -1 +1 @@\n-      - uses: actions/checkout@${pin(1)}\n+      - uses: actions/checkout@${pin(2)}` };
+  const commits = [{ author: { id: 49699333, login: 'dependabot[bot]' },
+    committer: { id: 49699333, login: 'web-flow' }, commit: { verification: { verified: true } } }];
+  const f = receiptMarker(fixture({ files: [file], commits }));
+  f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
+  const m = mock(f);
+  const getContent = m.github.rest.repos.getContent;
+  m.github.rest.repos.getContent = async params => params.path === file.filename
+    ? { data: { type: 'file', content: Buffer.from(workflowText).toString('base64') } }
+    : getContent(params);
+  return m;
+}
+
+test('a dependabot repin in a workflow that is unprivileged at head needs no clearing label', async () => {
+  const pin = 'a'.repeat(40);
+  const wf = `name: d\non: [pull_request]\npermissions:\n  contents: read\njobs:\n  d:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@${pin}\n`;
+  const ok = dependabotRepin(wf);
+  await runMock(ok);
+  assert.match(ok.statuses.find(status => status.context === 'risk-gate').description, /^R1: /);
+  const privileged = dependabotRepin(wf.replace('contents: read', 'contents: write'));
+  await runMock(privileged);
+  assert.match(privileged.statuses.find(status => status.context === 'risk-gate').description, /^R2: /);
+});
+
 test('a reviewed pull request publishes three success statuses and fails nothing', async () => {
   const f = receiptMarker(fixture());
   const m = mock(f);

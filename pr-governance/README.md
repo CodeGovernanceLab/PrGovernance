@@ -48,7 +48,11 @@ The tiers come from the engine's path rules plus the repository's `r2_paths`.
 A verified Dependabot update is not hand-edited configuration, so two narrow
 exemptions keep routine maintenance moving. An update confined to the manifests
 the repository lists in `.github/scripts/dependabot-policy.json` under `files`
-is R1.
+is R1. A verified repin in a workflow that is unprivileged at the PR head is R1 as
+well, without listing it: explicit top-level `permissions` with no write scope, no
+`secrets` context except `secrets.GITHUB_TOKEN`, no environment, OIDC,
+`pull_request_target`, `workflow_run` or self-hosted runner, and every remote `uses:` pinned. This is
+judged on every evaluation, so a workflow that gains a secret loses the exemption.
 
 A repin of `CodeGovernanceLab/PrGovernance` itself is R1 in any workflow: the gate cannot
 be upgraded through a label the gated version refuses to grant. Everything else
