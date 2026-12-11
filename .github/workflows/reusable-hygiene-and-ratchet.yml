@@ -28,6 +28,11 @@ on:
         type: boolean
         required: false
         default: true
+      run_secret_name_check:
+        description: Warn (advisory, never blocking) about newly added secrets/vars names that break the org naming standard
+        type: boolean
+        required: false
+        default: true
 
 permissions: {}
 
@@ -52,6 +57,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pr-governance-scripts"
           cp pr-governance/scripts/file_size_ratchet.py "$RUNNER_TEMP/pr-governance-scripts/file_size_ratchet.py"
           cp pr-governance/scripts/complexity_ratchet.py "$RUNNER_TEMP/pr-governance-scripts/complexity_ratchet.py"
+          cp pr-governance/scripts/workflow_name_ratchet.py "$RUNNER_TEMP/pr-governance-scripts/workflow_name_ratchet.py"
 
       - name: Checkout target repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,3 +108,14 @@ jobs:
             --base-ref "$BASE_SHA" \
             --head-ref "$HEAD_SHA" \
             --max-complexity "$MAX_COMPLEXITY"
+
+      - name: Check naming of newly added secrets and vars (advisory)
+        if: ${{ inputs.run_secret_name_check && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/pr-governance-scripts/workflow_name_ratchet.py" \
+            --base-ref "$BASE_SHA" \
+            --head-ref "$HEAD_SHA"

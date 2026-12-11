@@ -34,6 +34,31 @@ The gate applies to repositories that build, deploy or run code. A repository
 that only publishes a static site through a `pages` workflow keeps that
 deployment workflow and is exempt from the gate.
 
+## Secret and variable naming (advisory)
+
+The reusable hygiene workflow warns when a pull request adds a new
+`secrets.X` or `vars.X` reference that breaks this standard. Existing names are
+grandfathered.
+
+The step only emits annotations and a step summary and never fails the check.
+Disable it with `run_secret_name_check: false`.
+
+- `UPPER_SNAKE_CASE` only.
+- GCP OIDC: `<PURPOSE>_WIF_PROVIDER`, `<PURPOSE>_SERVICE_ACCOUNT`,
+  `<PURPOSE>_PROJECT_ID`; deploy identities use `DEPLOY_*`. New
+  `*_WORKLOAD_IDENTITY_PROVIDER`, `*_WORKLOAD_IDENTITY_SERVICE_ACCOUNT` and
+  `*_GCP_WIF_PROVIDER` names are flagged.
+- Cloudflare: `CLOUDFLARE_*` (not `CF_*`).
+- Telegram: `[<PURPOSE>_]TELEGRAM_BOT_TOKEN` and `[<PURPOSE>_]TELEGRAM_CHAT_ID`
+  (not `TG_*` or `TELEGRAM_TOKEN`).
+- GitHub App: `<PURPOSE>_APP_ID`, `<PURPOSE>_APP_PRIVATE_KEY` (not
+  `*_GITHUB_APP_*`).
+- AI keys: `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` (not aliases
+  such as `CLAUDE_KEY` or `GPT_TOKEN`).
+
+Script: `pr-governance/scripts/workflow_name_ratchet.py`. It is advisory while
+the rules are new; make it blocking once the warnings are clean.
+
 ## Risk tiers
 
 | Tier | Typical paths | Requirement |
