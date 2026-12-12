@@ -143,6 +143,12 @@ def scaffold_repo(
     repo_name = repo_slug.split("/")[-1]
     pkg_name = repo_name.lower().replace("-", "_")
     gov_root = governance_root or Path(__file__).resolve().parents[1]
+    scanner_files = (gov_root / "pr-governance/scripts/secret_scan.py",
+                     gov_root / "pr-governance/.gitleaks.toml")
+    if visibility == "private":
+        for src in scanner_files:
+            if not src.is_file():
+                raise FileNotFoundError(f"Missing hook resource: {src}")
 
     if _write_if_missing(target_dir / "AGENTS.md", _agents_md(repo_name, stack, visibility)):
         created.append("AGENTS.md")
@@ -174,6 +180,9 @@ def scaffold_repo(
                 shutil.copy2(src, dst)
                 dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
                 created.append(f".githooks/{hook}")
+        for src in scanner_files:
+            if _write_if_missing(target_dir / ".githooks" / src.name, src.read_text(encoding="utf-8")):
+                created.append(f".githooks/{src.name}")
         pol_src = gov_root / "pr-governance/policy.default.json"
         if pol_src.exists() and _write_if_missing(target_dir / "governance/policy.json", pol_src.read_text(encoding="utf-8")):
             created.append("governance/policy.json")

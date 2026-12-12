@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import governance  # noqa: E402
@@ -379,6 +380,9 @@ class ProtectedPushTests(unittest.TestCase):
 
 class RepositoryTests(unittest.TestCase):
     def setUp(self):
+        git_config = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        git_config.start()
+        self.addCleanup(git_config.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.root = self.directory.name
         self.git("init", "-q")
@@ -499,10 +503,7 @@ class RepositoryTests(unittest.TestCase):
             worktree = Path(parent) / "wt"
             self.git("worktree", "add", "-q", "-b", "wt-branch", str(worktree))
             hooks = worktree / ".githooks"
-            hooks.mkdir()
-            for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-                (hooks / name).write_bytes(
-                    (Path(__file__).parent / name).read_bytes())
+            self.install_local_source(hooks)
             result = run(sys.executable, str(hooks / "governance.py"), "install",
                          "--root", str(worktree))
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -576,6 +577,157 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("conventional type", result.stderr)
 
+    def test_commit_message_limits_ignore_comments_without_snapshot(self):
+        message = self.write("msg", "#" * 120 + "\nfeat: add notes\n\n" + "文" * 100 +
+                             "\n#" + "x" * 120 + "\n\nRefs: " + "a" * 94)
+        self.assertEqual(governance.hook_commit_msg(self.root, message), [])
+        message.write_text("fix: update\n\n" + "x" * 101 + "\n\nRefs: " + "a" * 95)
+        errors = governance.hook_commit_msg(self.root, message)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("line 3", errors[0])
+        self.assertIn("line 5", errors[1])
+        self.assertIn("max 100", errors[1])
+
+    def test_commit_message_ignores_verbose_diff_below_scissors(self):
+        message = self.write("msg", "fix: update\n\nshort body\n"
+                             "# ------------------------ >8 ------------------------\n"
+                             "diff --git a/x b/x\n+" + "y" * 120 + "\n")
+        self.assertEqual(governance.hook_commit_msg(self.root, message), [])
+
+    def stub_gitleaks(self, status=0):
+        stub = self.write("bin/gitleaks", f"""#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+with (Path(sys.argv[2]) / "calls").open("a") as stream:
+    print(json.dumps(sys.argv[1:]), file=stream)
+Path(sys.argv[sys.argv.index("--report-path") + 1]).write_text(
+    '[{{"RuleID":"synthetic"}}]' if {status} else '[]')
+print("raw diagnostic", file=sys.stderr)
+sys.exit({status})
+""")
+        stub.chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"PATH": str(stub.parent) + os.pathsep + os.environ["PATH"]})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def make_commit(self, name):
+        self.git("commit", "--allow-empty", "-qm", "test: " + name)
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_global_pre_push_scans_only_outgoing_commits(self):
+        self.stub_gitleaks()
+        self.git("remote", "add", "upstream", "publish.git")
+        old = self.make_commit("old")
+        base = self.make_commit("base")
+        self.git("update-ref", "refs/remotes/upstream/main", base)
+        head = self.make_commit("head")
+        local = Path(__file__).resolve().parent
+        zero = "0" * 40
+        result = run(str(local / "pre-push"), "upstream", "publish.git", cwd=self.root, input_text=(
+            f"(delete) {zero} refs/heads/old {base}\n"
+            f"HEAD {head} refs/heads/new {zero}\n"
+            f"HEAD {head} refs/heads/existing {old}\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = (Path(self.root) / "calls").read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            args = json.loads(call)
+            self.assertIn(f"--log-opts=--diff-merges=first-parent {base}..{head}", args)
+            self.assertEqual(Path(args[args.index("--config") + 1]),
+                             local.parent / "pr-governance" / ".gitleaks.toml")
+
+    def test_pre_push_skips_already_published_tips(self):
+        self.stub_gitleaks(1)
+        self.git("remote", "add", "origin", "publish.git")
+        old = self.make_commit("old")
+        head = self.make_commit("published")
+        self.git("update-ref", "refs/remotes/origin/main", head)
+        hook = Path(__file__).resolve().parent / "pre-push"
+        result = run(str(hook), "origin", "publish.git", cwd=self.root, input_text=(
+            f"HEAD {head} refs/heads/new {'0' * 40}\n"
+            f"HEAD {head} refs/heads/existing {old}\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((Path(self.root) / "calls").exists())
+
+    def test_unconfirmed_push_target_cannot_hide_commits(self):
+        self.stub_gitleaks(1)
+        self.git("remote", "add", "origin", "fetch.git")
+        head = self.make_commit("unpublished")
+        self.git("update-ref", "refs/remotes/origin/main", head)
+        hook = Path(__file__).resolve().parent / "pre-push"
+        for address in ("", "other.git", "fetch.git", "publish.git"):
+            with self.subTest(address=address):
+                if address in ("fetch.git", "publish.git"):
+                    self.git("config", "remote.origin.pushurl", address)
+                result = run(str(hook), "origin", address, cwd=self.root,
+                             input_text=f"HEAD {head} refs/heads/new {'0' * 40}\n")
+                self.assertIn("Gitleaks found", result.stderr)
+                self.assertEqual(result.returncode, 1)
+
+    def test_pushurl_uses_only_advertised_old_tip_for_existing_branch(self):
+        self.stub_gitleaks()
+        self.git("remote", "add", "origin", "fetch.git")
+        self.git("config", "remote.origin.pushurl", "publish.git")
+        old = self.make_commit("published")
+        head = self.make_commit("fetch only")
+        self.git("update-ref", "refs/remotes/origin/main", head)
+        result = self.cli("pre-push", "origin", "publish.git",
+                          input_text=f"HEAD {head} refs/heads/topic {old}\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads((Path(self.root) / "calls").read_text())
+        self.assertIn(f"--log-opts=--diff-merges=first-parent {old}..{head}", args)
+
+    def test_new_branch_excludes_both_published_merge_parents(self):
+        self.stub_gitleaks()
+        self.git("remote", "add", "origin", "publish.git")
+        first = self.make_commit("first")
+        self.git("checkout", "-qb", "side")
+        side = self.make_commit("side")
+        self.git("checkout", "-qb", "topic", first)
+        topic = self.make_commit("topic")
+        self.git("update-ref", "refs/remotes/origin/side", side)
+        self.git("update-ref", "refs/remotes/origin/topic", topic)
+        self.git("merge", "-q", "--no-edit", "side")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        result = self.cli("pre-push", "origin", "publish.git",
+                          input_text=f"HEAD {head} refs/heads/new {'0' * 40}\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads((Path(self.root) / "calls").read_text())
+        self.assertCountEqual(args[-1].split(), ["--log-opts=--diff-merges=first-parent",
+                                                head, "^" + side, "^" + topic])
+
+    def test_installed_pre_push_blocks_finding_on_initial_push(self):
+        self.stub_gitleaks(1)
+        head = self.make_commit("initial")
+        local = Path(__file__).resolve().parent
+        result = self.cli("install", "--source", str(local))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hook = Path(self.root) / ".git/governance/pre-push"
+        result = run(str(hook), "origin", cwd=self.root,
+                     input_text=f"HEAD {head} refs/heads/topic {'0' * 40}\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Gitleaks found", result.stderr)
+        self.assertNotIn("raw diagnostic", result.stderr)
+        args = json.loads((Path(self.root) / "calls").read_text())
+        self.assertIn(f"--log-opts=--diff-merges=first-parent {head}", args)
+
+    def test_pre_push_blocks_scanner_failure(self):
+        self.stub_gitleaks(2)
+        base = self.make_commit("base")
+        head = self.make_commit("head")
+        result = self.cli("pre-push", input_text=f"HEAD {head} refs/heads/topic {base}\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("secret scan failed", result.stderr)
+        self.assertNotIn("raw diagnostic", result.stderr)
+
+    def test_pre_push_warns_once_without_gitleaks(self):
+        line = f"HEAD {'a' * 40} refs/heads/topic {'0' * 40}"
+        with mock.patch("shutil.which", return_value=None), mock.patch("sys.stderr") as stderr:
+            self.assertEqual(governance.hook_pre_push(self.root, [line, line]), [])
+            self.assertEqual(sum("gitleaks not found" in call.args[0]
+                                 for call in stderr.write.call_args_list), 1)
+
     def test_pre_push_command_reads_stdin(self):
         line = f"refs/heads/main {'a' * 40} refs/heads/main {'b' * 40}\n"
         result = self.cli("pre-push", input_text=line)
@@ -583,24 +735,20 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("protected branch main", result.stderr)
 
     def test_install_wires_the_hooks_path(self):
-        names = ["governance.py", "pre-commit", "commit-msg", "pre-push"]
-        for name in names:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         result = self.cli("install")
         self.assertEqual(result.returncode, 0, result.stderr)
         git_dir = run("git", "-C", self.root, "rev-parse", "--absolute-git-dir").stdout.strip()
         target = Path(git_dir) / "governance"
         configured = run("git", "-C", self.root, "config", "core.hooksPath").stdout.strip()
         self.assertEqual(configured, str(target))
-        for name in names:
+        for name in governance.HOOK_FILES:
             self.assertTrue((target / name).is_file())
             self.assertTrue(os.access(target / name, os.X_OK))
         self.assertFalse(os.access(Path(self.root) / ".githooks" / "pre-commit", os.X_OK))
 
     def test_installed_config_wins_over_the_branch(self):
-        names = ["governance.py", "pre-commit", "commit-msg", "pre-push"]
-        for name in names:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         self.write(".githooks/governance.json",
                    json.dumps({"ignore_paths": [".githooks/"]}))
         self.assertEqual(self.cli("install").returncode, 0)
@@ -611,16 +759,14 @@ class RepositoryTests(unittest.TestCase):
 
     def test_install_from_a_trusted_source(self):
         with tempfile.TemporaryDirectory() as trusted:
-            for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-                (Path(trusted) / name).write_text("#!/bin/sh\n")
+            self.install_local_source(Path(trusted))
             result = governance.install(self.root, trusted)
             self.assertEqual(result, [])
             configured = run("git", "-C", self.root, "config", "core.hooksPath").stdout.strip()
             self.assertTrue((Path(configured) / "governance.py").is_file())
 
     def test_install_forwards_hooks_from_the_previous_path(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         with tempfile.TemporaryDirectory() as legacy_dir:
             legacy = Path(legacy_dir) / "prepare-commit-msg"
             legacy.write_text("#!/bin/sh\nexit 0\n")
@@ -636,8 +782,7 @@ class RepositoryTests(unittest.TestCase):
             self.assertIn(str(legacy.resolve()), shim.read_text())
 
     def test_install_does_not_forward_hooks_from_the_worktree(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         legacy = self.write("legacy/prepare-commit-msg", "#!/bin/sh\nexit 0\n")
         legacy.chmod(0o755)
         self.git("config", "core.hooksPath", "legacy")
@@ -645,26 +790,49 @@ class RepositoryTests(unittest.TestCase):
         git_dir = run("git", "-C", self.root, "rev-parse", "--absolute-git-dir").stdout.strip()
         self.assertFalse((Path(git_dir) / "governance" / "prepare-commit-msg").exists())
 
-    def install_without_global_config(self, root=None):
-        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
-        return subprocess.run(
-            [sys.executable, str(Path(__file__).parent / "governance.py"),
-             "install", "--root", str(root or self.root)],
-            cwd=root or self.root, capture_output=True, text=True, env=env)
-
-    def install_local_source(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
-        self.write(".githooks/governance.json", '{"max_header": 72}\n')
+    def install_local_source(self, directory=None):
+        local = Path(__file__).resolve().parent
+        hooks = directory or Path(self.root) / ".githooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        for source in governance.hook_sources(local):
+            shutil.copyfile(source, hooks / source.name)
 
     def test_verify_passes_after_install(self):
         self.install_local_source()
-        self.assertEqual(self.install_without_global_config().returncode, 0)
+        self.write(".githooks/governance.json", '{"max_header": 72}\n')
+        self.assertEqual(self.cli("install").returncode, 0)
         self.assertEqual(governance.verify(self.root), [])
+
+    def test_private_scaffold_installs_and_verifies_scanner_files(self):
+        repo = Path(__file__).resolve().parents[1]
+        result = run(sys.executable, str(repo / "scripts/init_repo.py"), "--visibility", "private",
+                     "--repo", "example/sample", "--target", self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(governance.install(self.root), [])
+        self.assertEqual(governance.verify(self.root), [])
+        for source in governance.scanner_files(repo / "local"):
+            with self.subTest(file=source.name):
+                installed = Path(self.root) / ".git/governance" / source.name
+                self.assertEqual(installed.read_bytes(), source.read_bytes())
+                installed.write_text("changed")
+                self.assertIn(source.name, str(governance.verify(self.root)))
+                installed.unlink()
+                self.assertIn(source.name, str(governance.verify(self.root)))
+                self.assertEqual(governance.install(self.root), [])
+
+    def test_install_and_verify_require_both_scanner_sources(self):
+        for name in ("secret_scan.py", ".gitleaks.toml"):
+            with self.subTest(file=name):
+                self.install_local_source()
+                path = Path(self.root) / ".githooks" / name
+                path.unlink()
+                self.assertIn(name, str(governance.install(self.root)))
+                self.assertFalse((Path(self.root) / ".git/governance").exists())
+                self.assertIn(name, str(governance.verify(self.root)))
 
     def test_verify_reports_changed_installed_file(self):
         self.install_local_source()
-        self.assertEqual(self.install_without_global_config().returncode, 0)
+        self.assertEqual(self.cli("install").returncode, 0)
         git_dir = Path(run("git", "-C", self.root, "rev-parse",
                            "--absolute-git-dir").stdout.strip())
         (git_dir / "governance" / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
@@ -674,14 +842,15 @@ class RepositoryTests(unittest.TestCase):
 
     def test_verify_reports_changed_source_policy(self):
         self.install_local_source()
-        self.assertEqual(self.install_without_global_config().returncode, 0)
+        self.write(".githooks/governance.json", '{"max_header": 72}\n')
+        self.assertEqual(self.cli("install").returncode, 0)
         self.write(".githooks/governance.json", '{"max_header": 80}\n')
         problems = governance.verify(self.root)
         self.assertTrue(any("governance.json" in problem for problem in problems), problems)
 
     def test_verify_reports_a_non_executable_installed_hook(self):
         self.install_local_source()
-        self.assertEqual(self.install_without_global_config().returncode, 0)
+        self.assertEqual(self.cli("install").returncode, 0)
         git_dir = Path(run("git", "-C", self.root, "rev-parse",
                            "--absolute-git-dir").stdout.strip())
         (git_dir / "governance" / "pre-push").chmod(0o644)
@@ -690,14 +859,13 @@ class RepositoryTests(unittest.TestCase):
                             for problem in problems), problems)
 
     def test_verify_accepts_a_missing_source_policy(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
-        self.assertEqual(self.install_without_global_config().returncode, 0)
+        self.install_local_source()
+        self.assertEqual(self.cli("install").returncode, 0)
         self.assertEqual(governance.verify(self.root), [])
 
     def test_verify_reports_a_foreign_hooks_path(self):
         self.install_local_source()
-        self.assertEqual(self.install_without_global_config().returncode, 0)
+        self.assertEqual(self.cli("install").returncode, 0)
         self.git("config", "core.hooksPath", ".git/hooks")
         problems = governance.verify(self.root)
         self.assertTrue(any("core.hooksPath" in problem for problem in problems), problems)
@@ -707,51 +875,47 @@ class RepositoryTests(unittest.TestCase):
         self.assertTrue(any("missing file" in problem for problem in problems), problems)
 
     def test_install_forwards_only_real_hook_names(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         git_dir = Path(run("git", "-C", self.root, "rev-parse",
                            "--absolute-git-dir").stdout.strip())
         for name in ["post-merge", "json.py"]:
             helper = git_dir / "hooks" / name
             helper.write_text("#!/bin/sh\nexit 0\n")
             helper.chmod(0o755)
-        result = self.install_without_global_config()
+        result = self.cli("install")
         self.assertEqual(result.returncode, 0, result.stderr)
         target = git_dir / "governance"
         self.assertTrue(os.access(target / "post-merge", os.X_OK))
         self.assertFalse((target / "json.py").exists())
 
     def test_install_forwards_the_default_hooks_directory(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         git_dir = Path(run("git", "-C", self.root, "rev-parse",
                            "--absolute-git-dir").stdout.strip())
         for name in ["post-checkout", "pre-rebase.sample"]:
             hook = git_dir / "hooks" / name
             hook.write_text("#!/bin/sh\nexit 0\n")
             hook.chmod(0o755)
-        result = self.install_without_global_config()
+        result = self.cli("install")
         self.assertEqual(result.returncode, 0, result.stderr)
         target = git_dir / "governance"
         self.assertTrue(os.access(target / "post-checkout", os.X_OK))
         self.assertFalse((target / "pre-rebase.sample").exists())
 
     def test_install_skips_hooks_symlinked_into_the_worktree(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         script = self.write("legacy/prepare-commit-msg", "#!/bin/sh\nexit 0\n")
         script.chmod(0o755)
         git_dir = Path(run("git", "-C", self.root, "rev-parse",
                            "--absolute-git-dir").stdout.strip())
         link = git_dir / "hooks" / "prepare-commit-msg"
         link.symlink_to(script)
-        result = self.install_without_global_config()
+        result = self.cli("install")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((git_dir / "governance" / "prepare-commit-msg").exists())
 
     def test_install_keeps_the_symlink_name_of_a_trusted_hook(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         with tempfile.TemporaryDirectory() as trusted:
             dispatcher = Path(trusted) / "dispatcher"
             dispatcher.write_text("#!/bin/sh\nexit 0\n")
@@ -759,7 +923,7 @@ class RepositoryTests(unittest.TestCase):
             link = Path(trusted) / "post-checkout"
             link.symlink_to(dispatcher)
             self.git("config", "core.hooksPath", trusted)
-            result = self.install_without_global_config()
+            result = self.cli("install")
             self.assertEqual(result.returncode, 0, result.stderr)
             shim = Path(self.root) / ".git" / "governance" / "post-checkout"
             self.assertIn(str(link), shim.read_text())
@@ -772,22 +936,19 @@ class RepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as linked_dir:
             linked = Path(linked_dir) / "linked"
             self.git("worktree", "add", str(linked), "-b", "side")
-            for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-                target = linked / ".githooks" / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text("#!/bin/sh\n")
+            self.install_local_source(linked / ".githooks")
             script = self.write("legacy/prepare-commit-msg", "#!/bin/sh\nexit 0\n")
             script.chmod(0o755)
             self.git("config", "core.hooksPath", str(Path(self.root) / "legacy"))
-            result = self.install_without_global_config(linked)
+            result = run(sys.executable, str(Path(__file__).resolve().parent / "governance.py"),
+                         "install", "--root", str(linked), cwd=linked)
             self.assertEqual(result.returncode, 0, result.stderr)
             git_dir = Path(run("git", "-C", self.root, "rev-parse",
                                "--absolute-git-dir").stdout.strip())
             self.assertFalse((git_dir / "governance" / "prepare-commit-msg").exists())
 
     def test_install_overrides_per_worktree_hooks_config(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         self.write("README.md", "init\n")
         self.git("add", "README.md")
         self.git("commit", "-q", "-m", "docs: init")
@@ -808,8 +969,7 @@ class RepositoryTests(unittest.TestCase):
                 self.assertEqual(Path(configured).resolve(), target)
 
     def test_install_preserves_hooks_from_every_worktree(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         self.write("README.md", "init\n")
         self.git("add", "README.md")
         self.git("commit", "-q", "-m", "docs: init")
@@ -831,7 +991,7 @@ class RepositoryTests(unittest.TestCase):
             self.git("worktree", "add", str(linked), "-b", "side")
             subprocess.run(["git", "-C", str(linked), "config", "--worktree",
                             "core.hooksPath", str(side_hooks)], check=True)
-            result = self.install_without_global_config()
+            result = self.cli("install")
             self.assertEqual(result.returncode, 0, result.stderr)
             target = (Path(self.root) / ".git" / "governance").resolve()
             for name, source in [("prepare-commit-msg", prepare),
@@ -841,8 +1001,7 @@ class RepositoryTests(unittest.TestCase):
                 self.assertIn(str(source.resolve()), shim.read_text())
 
     def test_install_rejects_conflicting_inherited_hooks(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         self.write("README.md", "init\n")
         self.git("add", "README.md")
         self.git("commit", "-q", "-m", "docs: init")
@@ -863,14 +1022,13 @@ class RepositoryTests(unittest.TestCase):
             self.git("worktree", "add", str(linked), "-b", "side")
             subprocess.run(["git", "-C", str(linked), "config", "--worktree",
                             "core.hooksPath", str(side_hooks)], check=True)
-            result = self.install_without_global_config()
+            result = self.cli("install")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("inherited from both", result.stderr)
             self.assertFalse((Path(self.root) / ".git" / "governance").exists())
 
     def test_reinstall_updates_a_forwarding_shim(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         with tempfile.TemporaryDirectory() as parent:
             first = Path(parent) / "first"
             second = Path(parent) / "second"
@@ -880,18 +1038,17 @@ class RepositoryTests(unittest.TestCase):
                 hook.write_text(f"#!/bin/sh\n# {directory.name}\nexit 0\n")
                 hook.chmod(0o755)
             self.git("config", "core.hooksPath", str(first))
-            self.assertEqual(self.install_without_global_config().returncode, 0)
+            self.assertEqual(self.cli("install").returncode, 0)
             target = Path(self.root) / ".git" / "governance"
             shim = target / "post-commit"
             self.assertIn(str((first / "post-commit").resolve()), shim.read_text())
             self.git("config", "core.hooksPath", str(second))
-            result = self.install_without_global_config()
+            result = self.cli("install")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str((second / "post-commit").resolve()), shim.read_text())
 
     def test_install_ignores_worktree_paths_containing_newlines(self):
-        for name in ["governance.py", "pre-commit", "commit-msg", "pre-push"]:
-            self.write(f".githooks/{name}", "#!/bin/sh\n")
+        self.install_local_source()
         self.write("README.md", "init\n")
         self.git("add", "README.md")
         self.git("commit", "-q", "-m", "docs: init")
@@ -904,7 +1061,7 @@ class RepositoryTests(unittest.TestCase):
             script.write_text("#!/bin/sh\nexit 0\n")
             script.chmod(0o755)
             self.git("config", "core.hooksPath", str(hooks))
-            result = self.install_without_global_config()
+            result = self.cli("install")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((Path(self.root) / ".git" / "governance" / "post-commit").exists())
 
@@ -986,8 +1143,7 @@ class RepositoryTests(unittest.TestCase):
 
     def test_install_with_include_merge_gate_refuses_incomplete_source(self):
         with tempfile.TemporaryDirectory() as trusted:
-            for name in governance.HOOK_FILES:
-                (Path(trusted) / name).write_text("#!/bin/sh\n")
+            self.install_local_source(Path(trusted))
             result = self.cli("install", "--source", trusted, "--include-merge-gate")
             self.assertEqual(result.returncode, 1)
             self.assertIn("missing file merge_gate.py", result.stderr)
@@ -1031,9 +1187,7 @@ class RepositoryTests(unittest.TestCase):
 
     def test_verify_detects_installed_vs_vendored_merge_gate_drift(self):
         local_dir = self._seed_canonical_repo()
-        githooks_dir = Path(self.root) / ".githooks"
-        for name in governance.HOOK_FILES:
-            (githooks_dir / name).write_bytes((local_dir / name).read_bytes())
+        self.install_local_source()
         result = self.cli("install", "--source", str(local_dir), "--include-merge-gate")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(governance.verify(self.root), [])
