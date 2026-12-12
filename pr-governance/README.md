@@ -18,7 +18,7 @@ A pull request may merge when all of these hold:
   verified sections.
 - `ai-review` — the newest receipt from a configured reviewer bot names the
   current head, reports a completed review, has no unresolved finding, and the
-  head contains the current base head. Supported markers:
+  head contains the current base head. R0 accepts these markers:
   `ai-review-receipt:v1`, `codex-review-receipt:v1`, `codex-review-state:v1`.
 - `risk-gate` — the resolved risk tier allows the path. Low risk passes on the
   reviewer receipt. High risk also needs one clearing label that was recorded
@@ -64,8 +64,20 @@ the rules are new; make it blocking once the warnings are clean.
 | Tier | Typical paths | Requirement |
 | --- | --- | --- |
 | R0 | prose, docs | template and reviewer receipt |
-| R1 | ordinary source | template and reviewer receipt |
-| R2 | auth, secrets, deploy, runtime, strategy, config, manifests | one clearing label bound to the head |
+| R1 | ordinary source | template and two independent reviews |
+| R2 | auth, secrets, deploy, runtime, strategy, config, manifests | two independent reviews and the required clearing label |
+
+For R1 and R2, configure two trusted bots with separate user IDs, logins
+and App IDs. A bot posting a combined model result counts once. Each bot
+must issue a fresh `ai-review-receipt:v1` for this head. Its `review`
+must include `status: completed`, complete coverage, no unresolved findings,
+a positive `batch_count` and a matching `batches` array.
+
+Each batch needs a nonempty model, complete coverage, and explicit false
+values for `fallback` and `unresolved_findings`. Dismissals and skipped
+assets cannot satisfy the check. Configure both producers and verify real
+receipts before enabling enforcement. The review request workflow alone
+does not guarantee delivery from two bots.
 
 The tiers come from the engine's path rules plus the repository's `r2_paths`.
 `r0_paths` can only lower a path that has no sensitive token.
@@ -82,11 +94,11 @@ judged on every evaluation, so a workflow that gains a secret loses the exemptio
 A repin of `CodeGovernanceLab/PrGovernance` itself is R1 in any workflow: the gate cannot
 be upgraded through a label the gated version refuses to grant. Everything else
 a dependency bot touches keeps its normal tier, and both exemptions still need
-the reviewer receipt.
+two independent reviews.
 
 ## Findings
 
-A reviewer finding blocks only when it is at least as severe as
+For R0, a reviewer finding blocks when it is at least as severe as
 `blocking_severity` (default `P2`). Milder findings are published as advisory:
 the gate passes and the status says `advisory findings (P3)`.
 

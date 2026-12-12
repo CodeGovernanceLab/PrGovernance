@@ -51,7 +51,7 @@ class RevalidateTests(unittest.TestCase):
              mock.patch.object(gate, "head_contains_base", lambda *a, **k: (True, "c" * 40)), \
              mock.patch.object(gate, "shared_head", lambda *a, **k: False), \
              mock.patch.object(gate, "live_label", lambda *a, **k: "agent-approved"), \
-             mock.patch.object(gate, "codex_verdict", lambda *a, **k: ("success", "")), \
+             mock.patch.object(gate, "_review_verdict_for_policy", lambda *a, **k: ("success", "")), \
              mock.patch.object(gate, "check_results", fake_checks):
             gate.revalidate("o/r", verdict)
         return calls

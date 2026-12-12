@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const gate = require('./gate.cjs');
 const {
-  fixture, receiptMarker, stateMarker, thread, labelEvent, clearRecord, rawComment,
+  fixture, dualReview, receiptMarker, stateMarker, thread, labelEvent, clearRecord, rawComment,
   HEAD, BASE, POLICY_SHA, NOW, COMPLETE_TEMPLATE,
 } = require('./fixtures.cjs');
 
@@ -187,8 +187,8 @@ test('an unknown policy digest is refused', () => {
   assert.throws(() => gate.evaluate(f.snapshot, f.policy, 'not-a-digest', NOW));
 });
 
-test('a clean receipt passes R1 and publishes three success statuses', () => {
-  const f = receiptMarker(fixture());
+test('two independent receipts pass R1 and publishes three success statuses', () => {
+  const f = dualReview(fixture());
   const result = evaluate(f);
   assert.equal(result.allowed, true);
   assert.equal(result.reason, 'review_complete');
@@ -224,7 +224,7 @@ test('R1 without any reviewer marker stays pending', () => {
 });
 
 test('high risk needs a clearing label even when the review is clean', () => {
-  const f = receiptMarker(fixture({ path: 'config/app.json' }));
+  const f = dualReview(fixture({ path: 'config/app.json' }));
   const result = evaluate(f);
   assert.equal(result.tier, 'R2');
   assert.equal(result.allowed, false);
@@ -233,7 +233,7 @@ test('high risk needs a clearing label even when the review is clean', () => {
 });
 
 test('a bound owner label clears high risk and names the human approval', () => {
-  const f = receiptMarker(fixture({ path: 'config/app.json' }));
+  const f = dualReview(fixture({ path: 'config/app.json' }));
   const record = labelEvent(f);
   clearRecord(f, record);
   const result = evaluate(f);
@@ -243,7 +243,7 @@ test('a bound owner label clears high risk and names the human approval', () => 
 });
 
 test('a bound agent label clears high risk and names the agent approval', () => {
-  const f = receiptMarker(fixture({ path: 'config/app.json' }));
+  const f = dualReview(fixture({ path: 'config/app.json' }));
   const record = labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' } });
   clearRecord(f, record);
   const result = evaluate(f);
@@ -253,7 +253,7 @@ test('a bound agent label clears high risk and names the agent approval', () => 
 });
 
 test('an incomplete template blocks the verdict', () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   f.snapshot.pr.body = '## What changed\nSomething.\n## How verified\nTests.';
   const result = evaluate(f);
   assert.equal(result.allowed, false);
@@ -264,7 +264,7 @@ test('an incomplete template blocks the verdict', () => {
 });
 
 test('an unresolved reviewer thread blocks a clean receipt', () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   thread(f, { id: 'PRRT_kwDO_block' });
   const result = evaluate(f);
   assert.equal(result.allowed, false);
@@ -309,13 +309,13 @@ test('template detection accepts English and Chinese headings', () => {
 });
 
 test('a mild finding is advisory and does not block the gate', () => {
-  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  const f = receiptMarker(fixture({ path: 'README.md' }), { unresolved_findings: true });
   f.snapshot.comments.at(-1).body += '\n#### Findings\n- **[LOW]** src/view.js: confirm the range\n';
   const result = evaluate(f);
   assert.equal(result.review.reason, 'review_advisory');
   assert.equal(result.allowed, true);
   assert.equal(result.statuses.find(status => status.context === 'risk-gate').description,
-    'R1: advisory findings (P3)');
+    'R0: advisory findings (P3)');
 });
 
 test('a partial or expired review never becomes advisory', () => {
@@ -352,19 +352,19 @@ test('a medium or higher finding blocks by default', () => {
 });
 
 test('structured severity wins over the prose and an absent severity blocks', () => {
-  const structured = receiptMarker(fixture(), { unresolved_findings: true });
+  const structured = receiptMarker(fixture({ path: 'README.md' }), { unresolved_findings: true });
   structured.snapshot.comments.at(-1).body = structured.snapshot.comments.at(-1).body
     .replace('"unresolved_findings":true', '"unresolved_findings":true,"findings":[{"severity":"P3"}]');
   assert.equal(evaluate(structured).review.reason, 'review_advisory');
 
-  const unknown = receiptMarker(fixture(), { unresolved_findings: true });
+  const unknown = receiptMarker(fixture({ path: 'README.md' }), { unresolved_findings: true });
   unknown.snapshot.comments.at(-1).body = unknown.snapshot.comments.at(-1).body.replace('Review finished.', '');
   assert.equal(evaluate(unknown).review.reason, 'review_findings');
 });
 
 test('the policy threshold moves what blocks', () => {
   const make = () => {
-    const f = receiptMarker(fixture(), { unresolved_findings: true });
+    const f = receiptMarker(fixture({ path: 'README.md' }), { unresolved_findings: true });
     f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** src/view.js: confirm the range\n';
     return f;
   };
@@ -380,7 +380,7 @@ test('the policy threshold moves what blocks', () => {
 
 test('a repository can stop blocking on review threads', () => {
   const build = () => {
-    const f = receiptMarker(fixture());
+    const f = dualReview(fixture());
     thread(f);
     return f;
   };
@@ -530,7 +530,7 @@ test('Dependabot template exemption follows the policy flag', () => {
       policy.dependabot_template_exemption = flag;
     } });
     f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
-    return receiptMarker(f);
+    return dualReview(f);
   };
   assert.equal(evaluate(build(true)).template.exempt, true);
   assert.equal(evaluate(build(true)).allowed, true);
@@ -540,7 +540,7 @@ test('Dependabot template exemption follows the policy flag', () => {
 
 test('a pull request author never influences the verdict outside Dependabot detection', () => {
   for (const login of ['author', 'agent', 'someone-else']) {
-    const f = receiptMarker(fixture({ path: 'config/app.json' }));
+    const f = dualReview(fixture({ path: 'config/app.json' }));
     f.snapshot.pr.user = { id: 11, login };
     assert.equal(evaluate(f).allowed, false);
     assert.equal(evaluate(f).reason, 'clearing_label_required');
@@ -549,7 +549,7 @@ test('a pull request author never influences the verdict outside Dependabot dete
 
 test('the mode is carried into the result without changing the verdict', () => {
   for (const mode of ['enforce', 'local', 'report-only']) {
-    const f = receiptMarker(fixture(), {}, {});
+    const f = dualReview(fixture());
     f.policy.mode = mode;
     assert.equal(evaluate(f).mode, mode);
     assert.equal(evaluate(f).allowed, true);
@@ -557,7 +557,7 @@ test('the mode is carried into the result without changing the verdict', () => {
 });
 
 test('a fallback claude receipt satisfies ai-review when configured', () => {
-  const f = fixture();
+  const f = fixture({ path: 'README.md' });
   const claude = { provider: 'claude', app_id: 1236702, user_id: 209825114, login: 'claude[bot]' };
   f.policy.reviewers = [f.policy.reviewer, claude];
   rawComment(f, `<!-- codex-review-state:v1 ${JSON.stringify({
@@ -583,7 +583,7 @@ test('an in-progress ai-review-receipt stays pending', () => {
 });
 
 test('ai-review-receipt is accepted from any configured reviewer', () => {
-  const f = fixture();
+  const f = fixture({ path: 'README.md' });
   const cursor = { provider: 'cursor', app_id: 1210556, user_id: 206951365, login: 'cursor[bot]' };
   f.policy.reviewers = [f.policy.reviewer, cursor];
   rawComment(f, `<!-- ai-review-receipt:v1 ${JSON.stringify({
@@ -684,7 +684,7 @@ test('require_clearing_label_on_r2: false allows AI-reviewed R2 PR without label
   ];
   f.snapshot.files = f.files;
   f.snapshot.pr.changed_files = 1;
-  receiptMarker(f);
+  dualReview(f);
   const passed = evaluate(f);
   const gateStatus = passed.statuses.find(s => s.context === 'risk-gate');
   assert.equal(gateStatus.state, 'success');
@@ -706,13 +706,13 @@ test('require_clearing_label_on_r2: false allows AI-reviewed R2 PR without label
   strict.files = f.files;
   strict.snapshot.files = f.files;
   strict.snapshot.pr.changed_files = 1;
-  receiptMarker(strict);
+  dualReview(strict);
   const strictBlocked = evaluate(strict);
   assert.equal(strictBlocked.statuses.find(s => s.context === 'risk-gate').state, 'failure');
 });
 
 test('require_owner_approval_on_r2: true rejects agent-approved and requires owner-approved', () => {
-  const agentOnly = receiptMarker(fixture({ path: 'config/app.json' }));
+  const agentOnly = dualReview(fixture({ path: 'config/app.json' }));
   agentOnly.policy.require_owner_approval_on_r2 = true;
   clearRecord(agentOnly, labelEvent(agentOnly, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
   const denied = evaluate(agentOnly);
@@ -721,7 +721,7 @@ test('require_owner_approval_on_r2: true rejects agent-approved and requires own
   assert.equal(deniedGate.state, 'failure');
   assert.equal(deniedGate.description, 'R2: needs owner-approved');
 
-  const ownerBound = receiptMarker(fixture({ path: 'config/app.json' }));
+  const ownerBound = dualReview(fixture({ path: 'config/app.json' }));
   ownerBound.policy.require_owner_approval_on_r2 = true;
   clearRecord(ownerBound, labelEvent(ownerBound));
   const accepted = evaluate(ownerBound);
@@ -736,7 +736,7 @@ test('require_owner_approval_on_r2: true rejects agent-approved and requires own
 });
 
 test('multi-provider review: clean receipt from second provider cannot erase blocking findings from first', () => {
-  const f = fixture();
+  const f = fixture({ path: 'README.md' });
   const deepseek = { provider: 'deepseek', app_id: 6076269, user_id: 266000001, login: 'cgl-ai-reviewer[bot]' };
   f.policy.reviewers = [f.policy.reviewer, deepseek];
   rawComment(f, `<!-- ai-review-receipt:v1 ${JSON.stringify({
@@ -760,7 +760,7 @@ test('multi-provider review: clean receipt from second provider cannot erase blo
   assert.equal(blocked.review.comment_id, 101);
 
   // Failover case: primary posted on an OLD commit, fallback reviewed current HEAD cleanly -> passes.
-  const failover = fixture();
+  const failover = fixture({ path: 'README.md' });
   failover.policy.reviewers = [failover.policy.reviewer, deepseek];
   rawComment(failover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
     review: { provider: 'opencode', commit_sha: 'b'.repeat(40), status: 'completed', coverage: 'complete', unresolved_findings: true },
@@ -782,7 +782,7 @@ test('multi-provider review: clean receipt from second provider cannot erase blo
   assert.equal(passed.review.provider, 'deepseek');
 
   // Crashed running marker from primary does not block fresh completed fallback on the same head.
-  const runningFailover = fixture();
+  const runningFailover = fixture({ path: 'README.md' });
   runningFailover.policy.reviewers = [runningFailover.policy.reviewer, deepseek];
   rawComment(runningFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
     review: { provider: 'opencode', commit_sha: HEAD, status: 'in_progress', coverage: 'complete', unresolved_findings: false },
@@ -804,7 +804,7 @@ test('multi-provider review: clean receipt from second provider cannot erase blo
   assert.equal(runningPassed.review.provider, 'deepseek');
 
   // Expired receipt from primary does not block fresh completed fallback on the same head.
-  const expiredFailover = fixture();
+  const expiredFailover = fixture({ path: 'README.md' });
   expiredFailover.policy.reviewers = [expiredFailover.policy.reviewer, deepseek];
   rawComment(expiredFailover, `<!-- ai-review-receipt:v1 ${JSON.stringify({
     review: { provider: 'opencode', commit_sha: HEAD, status: 'completed', coverage: 'complete', unresolved_findings: false },
@@ -826,7 +826,7 @@ test('multi-provider review: clean receipt from second provider cannot erase blo
   assert.equal(expiredPassed.review.provider, 'deepseek');
 });
 
-test('verified Dependabot patch/minor non-R2 update is exempt from AI review while major still waits', () => {
+test('verified Dependabot R1 updates still require independent reviews', () => {
   const makeDep = (subject, semver) => {
     const f = fixture({ path: 'requirements.txt' });
     f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
@@ -844,9 +844,9 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
     return f;
   };
   const patchRes = evaluate(makeDep('Bump foo from 1.2.3 to 1.2.4', 'semver-patch'));
-  assert.equal(patchRes.allowed, true);
-  assert.equal(patchRes.review.state, 'success');
-  assert.equal(patchRes.review.reason, 'review_dependabot_exempt');
+  assert.equal(patchRes.allowed, false);
+  assert.equal(patchRes.review.state, 'pending');
+  assert.equal(patchRes.review.reason, 'review_pending');
 
   const majorRes = evaluate(makeDep('Bump foo from 1.2.3 to 2.0.0', 'semver-major'));
   assert.equal(majorRes.allowed, false);
@@ -856,7 +856,7 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
   assert.equal(zeroMinorRes.allowed, false);
   assert.equal(zeroMinorRes.review.state, 'pending');
 
-  // Grouped all-patch update is always exempt (cannot cross 0.x minor boundary).
+  // Grouped all-patch update still needs dual review.
   const groupedPatch = makeDep('Bump the routine-updates group with 2 updates', 'semver-patch');
   groupedPatch.snapshot.commits[0].commit.message =
     'Bump the routine-updates group with 2 updates\n\n---\nupdated-dependencies:\n'
@@ -864,10 +864,10 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
     + '- dependency-name: bar\n  update-type: version-update:semver-patch\n';
   const groupedPatchRes = evaluate(groupedPatch);
   assert.equal(groupedPatchRes.dependabot.update_type, 'patch');
-  assert.equal(groupedPatchRes.allowed, true);
-  assert.equal(groupedPatchRes.review.reason, 'review_dependabot_exempt');
+  assert.equal(groupedPatchRes.allowed, false);
+  assert.equal(groupedPatchRes.review.reason, 'review_pending');
 
-  // Grouped patch + minor with verifiable non-0.x version transitions is exempt.
+  // Grouped patch + minor with verifiable non-0.x version transitions still needs dual review.
   const groupedDep = makeDep('Bump the routine-updates group with 2 updates', 'semver-patch');
   groupedDep.snapshot.commits[0].commit.message =
     'Bump the routine-updates group with 2 updates\n\nUpdates `foo` from 1.2.3 to 1.2.4\nUpdates `bar` from 2.1.0 to 2.2.0\n\n---\nupdated-dependencies:\n'
@@ -875,8 +875,8 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
     + '- dependency-name: bar\n  update-type: version-update:semver-minor\n';
   const groupedRes = evaluate(groupedDep);
   assert.equal(groupedRes.dependabot.update_type, 'minor');
-  assert.equal(groupedRes.allowed, true);
-  assert.equal(groupedRes.review.reason, 'review_dependabot_exempt');
+  assert.equal(groupedRes.allowed, false);
+  assert.equal(groupedRes.review.reason, 'review_pending');
 
   // Grouped minor containing a 0.x breaking minor bump resolves to major (not exempt).
   const groupedZeroMinor = makeDep('Bump group with 0.x minor', 'semver-minor');
@@ -980,7 +980,7 @@ test('verified Dependabot patch/minor non-R2 update is exempt from AI review whi
 
 test('owner_approval_paths narrows owner-approved to redline paths while keeping core workflow/secret/test-skip redlines', () => {
   // Non-redline R2 file (config/ui_settings.json) can clear with agent-approved when owner_approval_paths is scoped.
-  const uiSettings = receiptMarker(fixture({ path: 'web/ui_settings.json' }));
+  const uiSettings = dualReview(fixture({ path: 'web/ui_settings.json' }));
   uiSettings.policy.require_owner_approval_on_r2 = true;
   uiSettings.policy.owner_approval_paths = ['execution/', 'risk/'];
   clearRecord(uiSettings, labelEvent(uiSettings, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
@@ -990,7 +990,7 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
   assert.equal(uiRes.labels.applied, 'agent');
 
   // Redline path (execution/order_router.py) still rejects agent-approved and requires owner-approved.
-  const execChange = receiptMarker(fixture({ path: 'execution/order_router.py' }));
+  const execChange = dualReview(fixture({ path: 'execution/order_router.py' }));
   execChange.policy.require_owner_approval_on_r2 = true;
   execChange.policy.owner_approval_paths = ['execution/', 'risk/'];
   clearRecord(execChange, labelEvent(execChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
@@ -999,14 +999,14 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
   assert.equal(execRes.statuses.find(s => s.context === 'risk-gate').description, 'R2: needs owner-approved');
 
   // Core workflow path always remains a redline even if not listed in owner_approval_paths.
-  const wfChange = receiptMarker(fixture({ path: '.github/workflows/ci.yml' }));
+  const wfChange = dualReview(fixture({ path: '.github/workflows/ci.yml' }));
   wfChange.policy.require_owner_approval_on_r2 = true;
   wfChange.policy.owner_approval_paths = ['execution/'];
   clearRecord(wfChange, labelEvent(wfChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
   assert.equal(evaluate(wfChange).allowed, false);
 
   // Test-skip directive always remains a redline even with scoped owner_approval_paths.
-  const skipChange = receiptMarker(fixture({ path: 'tests/test_app.py' }));
+  const skipChange = dualReview(fixture({ path: 'tests/test_app.py' }));
   skipChange.snapshot.files[0].patch = '@@ -1 +1,2 @@\n+import pytest\n+@pytest.mark.skip(reason="flaky")';
   skipChange.snapshot.files[0].additions = 2;
   skipChange.snapshot.files[0].deletions = 0;
@@ -1025,7 +1025,7 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
     'certs/prod.key',
     'custom_core/ledger.py',
   ]) {
-    const f = receiptMarker(fixture({ path: redlinePath }));
+    const f = dualReview(fixture({ path: redlinePath }));
     f.policy.r2_paths = [];
     f.policy.require_owner_approval_on_r2 = true;
     f.policy.owner_approval_paths = ['custom_core/'];
@@ -1082,4 +1082,46 @@ test('isBaseDriftRelevant ignores unrelated workflow/doc/other-module base commi
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: { status: 'diverged', files: [{ filename: 'README.md' }] }, prFiles }), true);
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: { status: 'ahead', files: [] }, prFiles }), true);
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: null, prFiles }), true);
+});
+
+test('R1 requires a pair of trusted, complete current-head batch receipts', () => {
+  const clean = { model: 'one+two', coverage: 'complete', fallback: false, unresolved_findings: false };
+  const full = { batch_count: 2, batches: [clean, clean] };
+  const passing = dualReview(fixture(), full);
+  assert.equal(evaluate(passing).review.receipts.length, 2);
+  passing.snapshot.comments.shift();
+  assert.equal(evaluate(passing).allowed, false);
+  for (const change of [
+    { commit_sha: BASE }, { status: 'running' }, { batch_count: 0 }, { batch_count: 2 }, { batches: [] },
+    { dismissed_by: 'someone' }, { unresolved_findings: true }, { coverage: 'partial' },
+    ...[{ model: '' }, { fallback: true }, { coverage: 'partial' }, { unresolved_findings: true }]
+      .map(value => ({ ...full, batches: [{ ...clean, ...value }, clean] })),
+  ]) assert.equal(evaluate(dualReview(fixture(), change)).allowed, false, JSON.stringify(change));
+  const same = dualReview(fixture());
+  same.snapshot.comments[1].user = same.snapshot.comments[0].user;
+  assert.equal(evaluate(same).allowed, false);
+  const expired = dualReview(fixture());
+  expired.snapshot.comments[1].updated_at = new Date(0).toISOString();
+  assert.equal(evaluate(expired).allowed, false);
+  const forged = dualReview(fixture());
+  forged.snapshot.comments[1].user.id += 1;
+  assert.equal(evaluate(forged).allowed, false);
+});
+
+test('an owner label cannot substitute for the second reviewer on R2', () => {
+  const f = dualReview(fixture({ path: 'config/app.json' }));
+  clearRecord(f, labelEvent(f));
+  f.snapshot.comments.pop();
+  assert.equal(evaluate(f).allowed, false);
+});
+
+test('two independently configured apps can use the same provider', () => {
+  const f = dualReview(fixture());
+  for (const actor of f.policy.reviewers) actor.provider = 'opencode';
+  for (const comment of f.snapshot.comments) {
+    comment.body = comment.body.replace(/"provider":"(claude|cursor)"/, '"provider":"opencode"');
+  }
+  assert.equal(evaluate(f).allowed, true);
+  f.policy.reviewers[1].app_id = f.policy.reviewers[0].app_id;
+  assert.equal(evaluate(f).allowed, false);
 });

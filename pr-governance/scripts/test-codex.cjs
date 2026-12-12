@@ -6,8 +6,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const gate = require('./gate.cjs');
-const { fixture, stateMarker, receiptMarker, rawComment, thread, HEAD, POLICY_SHA, NOW } = require('./fixtures.cjs');
+const { fixture: makeFixture, stateMarker, receiptMarker, rawComment, thread, HEAD, POLICY_SHA, NOW } = require('./fixtures.cjs');
 
+// Legacy Codex receipt formats remain supported for low-risk changes.
+const fixture = options => makeFixture({ path: 'README.md', ...options });
 const evaluate = f => gate.evaluate(f.snapshot, f.policy, POLICY_SHA, NOW);
 const review = f => evaluate(f).review;
 
