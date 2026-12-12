@@ -1077,3 +1077,11 @@ test('two independently configured apps can use the same provider', () => {
   f.policy.reviewers[1].app_id = f.policy.reviewers[0].app_id;
   assert.equal(evaluate(f).allowed, false);
 });
+
+test('non-array dismissals or skipped assets never count toward dual review', () => {
+  for (const key of ['dismissed_findings', 'skipped_assets']) {
+    const invalid = dualReview(fixture(), { [key]: { reason: 'omitted' } });
+    assert.equal(evaluate(invalid).allowed, false);
+    assert.equal(evaluate(dualReview(fixture(), { [key]: [] })).allowed, true);
+  }
+});

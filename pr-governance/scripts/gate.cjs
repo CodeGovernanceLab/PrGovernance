@@ -626,8 +626,9 @@ function matchesAnyReviewer(user, chain) {
 
 function completeBatches(review) {
   return review?.status === 'completed' && review.coverage === 'complete'
-    && review.unresolved_findings === false && !review.dismissed_by && !review.dismissed_findings?.length
-    && !review.skipped_assets?.length
+    && review.unresolved_findings === false && !review.dismissed_by
+    && [review.dismissed_findings, review.skipped_assets].every(
+      value => value === undefined || (Array.isArray(value) && value.length === 0))
     && Number.isSafeInteger(review.batch_count) && review.batch_count > 0
     && Array.isArray(review.batches) && review.batches.length === review.batch_count
     && review.batches.every(batch => typeof batch?.model === 'string' && batch.model.trim()

@@ -30,7 +30,7 @@ const context = { repo: { owner: 'example-org', repo: 'example-repo' }, payload:
 async function load(policy, environment) {
   const saved = { ...process.env };
   // Start from a clean reviewer configuration so the host environment cannot satisfy a test.
-  for (const key of ['GOVERNANCE_REVIEWERS_JSON', 'GOVERNANCE_DISPATCH_MENTIONS_JSON', 'GOVERNANCE_REVIEWER_APP_ID',
+  for (const key of ['GOVERNANCE_COORDINATOR_USER_ID', 'GOVERNANCE_REVIEWERS_JSON', 'GOVERNANCE_DISPATCH_MENTIONS_JSON', 'GOVERNANCE_REVIEWER_APP_ID',
     'GOVERNANCE_REVIEWER_USER_ID', 'GOVERNANCE_REVIEWER_LOGIN', 'GOVERNANCE_REVIEWER_PROVIDER']) delete process.env[key];
   Object.assign(process.env, environment);
   try {
