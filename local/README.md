@@ -107,11 +107,14 @@ python3 PrGovernance/local/governance.py vendor --root <repository> \
 canonical source file is missing or any worktree destination is a symlink or
 non-regular file.
 
+`vendor` copies only the merge-gate files above; it never writes `.githooks/`.
 The trusted checkout installs the scanner and rules alongside the hooks.
-For private repositories, `scripts/init_repo.py` includes `secret_scan.py` and
-`.gitleaks.toml` in `.githooks/`. Both files are required by `install` and
-`verify`. To install from a vendored copy, run `python3 .githooks/governance.py install`
-once from the reviewed default branch.
+For private repositories, `scripts/init_repo.py` writes the hooks plus
+`secret_scan.py` and `.gitleaks.toml` into `.githooks/`. Both files are required
+by `install` and `verify`; re-run `init_repo.py` to add them to an older
+`.githooks/`, since it only writes missing files. To install from the committed
+copy, run `python3 .githooks/governance.py install` once from the reviewed
+default branch.
 
 `install` copies the runner, the shims and a snapshot of `governance.json` into
 the common git directory (`.git/governance/`, shared by linked worktrees), makes
