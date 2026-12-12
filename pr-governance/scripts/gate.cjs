@@ -543,6 +543,7 @@ const carriesMarker = body => MARKER_NAMES.some(name => markerPayloads(body, nam
 const REVIEW_TEXT = {
   review_complete: 'Reviewer evidence covers this head',
   review_pending: 'Waiting for reviewer evidence on this head',
+  review_quorum: 'Two independent reviewers must complete every batch on this head',
   review_running: 'Reviewer review is still running on this head',
   review_malformed: 'Newest reviewer marker is malformed or ambiguous',
   review_stale: 'Reviewer evidence covers another commit',
@@ -619,7 +620,17 @@ function matchesAnyReviewer(user, chain) {
   return chain.some(reviewer => matchesReviewer(user, reviewer));
 }
 
-function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy, now) {
+function completeBatches(review) {
+  return review?.status === 'completed' && review.coverage === 'complete'
+    && review.unresolved_findings === false && !review.dismissed_by && !review.dismissed_findings?.length
+    && !review.skipped_assets?.length
+    && Number.isSafeInteger(review.batch_count) && review.batch_count > 0
+    && Array.isArray(review.batches) && review.batches.length === review.batch_count
+    && review.batches.every(batch => typeof batch?.model === 'string' && batch.model.trim()
+      && batch.coverage === 'complete' && batch.fallback === false && batch.unresolved_findings === false);
+}
+
+function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy, now, dual) {
   const bound = { ...empty, comment_id: comment.id };
   const found = [];
   for (const name of MARKER_NAMES) {
@@ -647,7 +658,7 @@ function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy,
   if (evidence.coverage !== 'complete') return { ...bound, state: 'failure', reason: 'review_partial' };
   const limit = policy.max_evidence_age_hours * 3600;
   if (!Number.isFinite(stamp)) return { ...bound, state: 'failure', reason: 'review_malformed' };
-  if (now - Math.floor(stamp / 1000) > limit) return { ...bound, state: 'failure', reason: 'review_expired' };
+  if ((dual && stamp > now * 1000) || now - Math.floor(stamp / 1000) > limit) return { ...bound, state: 'failure', reason: 'review_expired' };
   if (evidence.unresolved === true) {
     // Both the marker and the prose can carry a level, and a marker that names a
     // mild maximum while the body reports a severe finding must stay blocking.
@@ -662,10 +673,17 @@ function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy,
     }
     return { ...bound, state: 'failure', reason: 'review_findings', severity };
   }
+  if (dual) {
+    if (comment.user.type !== 'Bot' || found[0].name !== 'ai-review-receipt:v1' || !completeBatches(parsed.review)) {
+      return { ...bound, state: 'pending', reason: 'review_quorum' };
+    }
+    bound.reviewer = { user_id: matched.user_id, login: normalizeLogin(matched.login), app_id: matched.app_id,
+      comment_id: comment.id, updated_at: comment.updated_at };
+  }
   return { ...bound, state: 'success', reason: 'review_complete' };
 }
 
-function reviewerEvidence(snapshot, policy, now) {
+function reviewerEvidence(snapshot, policy, now, dual = false) {
   const chain = reviewerChain(policy);
   const primary = chain[0];
   const empty = { provider: primary.provider, state: 'pending', reason: 'review_pending', comment_id: null,
@@ -687,14 +705,17 @@ function reviewerEvidence(snapshot, policy, now) {
   for (const entry of candidates) {
     const key = entry.comment.user.id;
     if (seenReviewers.has(key)) continue;
+    const item = evaluateReviewerComment(entry.comment, entry.stamp, chain, empty, snapshot, policy, now, dual);
+    // A delayed receipt for another commit cannot hide a current blocking result.
+    if (dual && item.commit_sha && item.commit_sha !== snapshot.pr.head.sha) continue;
     seenReviewers.add(key);
-    latestByReviewer.push(evaluateReviewerComment(entry.comment, entry.stamp, chain, empty, snapshot, policy, now));
+    latestByReviewer.push(item);
   }
   // Scope aggregation to reviewers who spoke on this head (plus malformed
   // latest markers, which cannot prove which head they targeted). If none
   // targeted this head yet, fall back to the newest overall verdict (stale).
   const onHead = latestByReviewer.filter(item => item.commit_sha === snapshot.pr.head.sha || item.reason === 'review_malformed');
-  if (!onHead.length) return latestByReviewer[0];
+  if (!onHead.length) return latestByReviewer[0] || { ...empty, state: 'failure', reason: 'review_stale' };
   // Substantive failures (blocking findings, partial coverage, malformed or
   // unknown findings) always win over another provider's clean receipt so a
   // second reviewer can never erase a reported problem.
@@ -712,10 +733,17 @@ function reviewerEvidence(snapshot, policy, now) {
     });
     return substantiveFailures[0];
   }
-  // A fresh completed clean/advisory verdict from a fallback reviewer unblocks
-  // a stalled/crashed running marker or an expired receipt from another
-  // provider on the same head.
+  // Only low-risk changes may use fallbacks to replace stalled or expired evidence.
   const successes = onHead.filter(item => item.state === 'success');
+  if (dual) {
+    const receipts = successes.map(item => item.reviewer).filter(Boolean);
+    if (receipts.length !== onHead.length || receipts.length < 2
+        || new Set(receipts.map(r => r.login)).size !== receipts.length
+        || new Set(receipts.map(r => r.app_id)).size !== receipts.length) {
+      return onHead.find(item => item.state !== 'success') || { ...empty, reason: 'review_quorum' };
+    }
+    return { ...successes[0], receipts };
+  }
   if (successes.length) {
     const advisory = successes
       .filter(item => item.reason === 'review_advisory')
@@ -890,12 +918,11 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const template = templateVerdict(snapshot, policy, dependabot);
   const labels = labelEvidence(snapshot, policy);
   const threads = unresolvedReviewerThreads(snapshot, policy);
-  // Reviewer evidence is required at every tier except verified patch/minor
-  // Dependabot updates that remain below R2 (covered by CI and Gitleaks).
-  let review = reviewerEvidence(snapshot, policy, now);
+  // Dependency provenance can affect classification but cannot waive dual review.
+  let review = reviewerEvidence(snapshot, policy, now, risk.tier !== 'R0');
   if (dependabot.detected
     && (dependabot.update_type === 'patch' || dependabot.update_type === 'minor')
-    && risk.tier !== 'R2'
+    && risk.tier === 'R0'
     && review.state !== 'failure') {
     review = { ...review, state: 'success', reason: 'review_dependabot_exempt' };
   }
@@ -951,7 +978,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     mode: policy.mode,
     review: { format: review.format, comment_id: review.comment_id, commit_sha: review.commit_sha,
       coverage: review.coverage, unresolved: review.unresolved, severity: review.severity,
-      state: review.state, reason: review.reason },
+      state: review.state, reason: review.reason, receipts: review.receipts || [] },
     threads: (snapshot.threads || []).map(stableThread),
     labels: { applied: labels.applied, records: labels.records },
     template: { ok: template.ok, exempt: template.exempt },

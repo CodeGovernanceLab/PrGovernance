@@ -504,9 +504,132 @@ class MergeLockTests(unittest.TestCase):
         self.assertGreaterEqual(waited, 0.2)
 
 
+REVIEW_IDS = {"claude[bot]": 101, "chatgpt-codex-connector[bot]": 102}
+
+
+def review_pair(head, stamp=None):
+    stamp = stamp or gate.dt.datetime.now(gate.dt.timezone.utc).isoformat()
+    comments = []
+    for login, user_id in REVIEW_IDS.items():
+        review = {
+            "provider": "claude" if login == "claude[bot]" else "codex",
+            "commit_sha": head, "status": "completed", "coverage": "complete",
+            "unresolved_findings": False, "batch_count": 1,
+            "batches": [{"model": "one+two", "coverage": "complete",
+                         "fallback": False, "unresolved_findings": False}],
+        }
+        comments.append({
+            "user": {"login": login, "id": user_id, "type": "Bot"},
+            "updated_at": stamp,
+            "body": "<!-- ai-review-receipt:v1 " + json.dumps({"review": review}) + " -->",
+        })
+    return comments
+
+
 class EvaluatePolicyTests(unittest.TestCase):
     HEAD = "a" * 40
     BASE = "c" * 40
+
+    def test_dedicated_verifier_requires_explicit_pin_and_dual_review(self):
+        ids = {"cgl-ai-reviewer[bot]": 701, "example-verifier[bot]": 702}
+        first, second = review_pair(self.HEAD)
+        for comment, (login, uid) in zip([first, second], ids.items()):
+            comment["user"] = {"login": login, "id": uid, "type": "Bot"}
+            comment["body"] = comment["body"].replace('"claude"', '"opencode"').replace('"codex"', '"opencode"')
+
+        def check(comments, pins, active="opencode"):
+            with mock.patch.object(gate, "paginate", return_value=comments):
+                return gate.ai_review_verdict(
+                    "o/r", 7, self.HEAD, allowed_providers={active}, reviewer_ids=pins,
+                    verifier=gate._Verifier("example-verifier[bot]", "opencode"),
+                )[0]
+
+        self.assertEqual(check([first, second], ids), "success")
+        self.assertNotEqual(check([second], None), "success")
+        self.assertNotEqual(check([first, second], {"cgl-ai-reviewer[bot]": 701}), "success")
+        self.assertNotEqual(check([first, second], {**ids, "example-verifier[bot]": 703}), "success")
+        self.assertNotEqual(check([first, second], ids, active="claude"), "success")
+        for change in [
+            {"user": dict(second["user"], type="User")},
+            {"body": second["body"].replace('"opencode"', '"gemini"')},
+            {"body": second["body"].replace('"provider": "opencode", ', "")},
+        ]:
+            self.assertNotEqual(check([first, dict(second, **change)], ids), "success")
+
+    def test_verifier_cannot_replace_required_codex_or_rebind_an_existing_bot(self):
+        verifier = "example-verifier[bot]"
+        pins = {**REVIEW_IDS, verifier: 703, "cgl-ai-reviewer[bot]": 704}
+        policy = {"verification_reviewer": {"login": verifier, "provider": "opencode"},
+                  "reviewer_user_ids": pins,
+                  "ai_review_providers": ["opencode"], "codex_required": True}
+        other, codex = review_pair(self.HEAD)
+        other["body"] = other["body"].replace('"claude"', '"opencode"')
+        other["user"] = {"login": verifier, "id": 703, "type": "Bot"}
+        api = dict(other, user={"login": "cgl-ai-reviewer[bot]", "id": 704, "type": "Bot"})
+
+        def check(comments):
+            with mock.patch.object(gate, "paginate", return_value=comments):
+                return gate._review_verdict_for_policy(
+                    "o/r", 7, self.HEAD, gate.policy_review_providers(policy), None, policy
+                )[0]
+
+        self.assertEqual(check([other, codex]), "success")
+        self.assertEqual(check([other, api]), "pending")
+        policy["ai_review_providers"] = []
+        self.assertEqual(check([other, codex]), "pending")
+        policy["verification_reviewer"]["login"] = "claude[bot]"
+        with self.assertRaises(gate.Refusal):
+            check([other, codex])
+
+    def test_second_reviewer_uses_only_its_pinned_provider(self):
+        login = "example-verifier[bot]"
+        other, required = review_pair(self.HEAD)
+        other["user"] = {"login": login, "id": 801, "type": "Bot"}
+        policy = {
+            "reviewer_user_ids": {**REVIEW_IDS, login: 801},
+            "verification_reviewer": {"login": login, "provider": "deepseek"},
+            "ai_review_providers": ["deepseek", "opencode"],
+            "codex_required": True,
+        }
+
+        def check(second):
+            with mock.patch.object(gate, "paginate", return_value=[required, second]):
+                return gate._review_verdict_for_policy(
+                    "o/r", 7, self.HEAD, gate.policy_review_providers(policy), None, policy
+                )[0]
+
+        def receipt(provider):
+            return dict(other, body=other["body"].replace('"claude"', json.dumps(provider)))
+
+        self.assertEqual(check(receipt("deepseek")), "success")
+        self.assertNotEqual(check(receipt("opencode")), "success")
+        # Allowing the second provider cannot admit another bot under the same provider.
+        unbound = dict(receipt("deepseek"), user={"login": "cgl-ai-reviewer[bot]", "id": 802, "type": "Bot"})
+        policy["reviewer_user_ids"]["cgl-ai-reviewer[bot]"] = 802
+        self.assertNotEqual(check(unbound), "success")
+        policy["verification_reviewer"]["provider"] = "untrusted"
+        with self.assertRaises(gate.Refusal):
+            check(receipt("untrusted"))
+        policy["verification_reviewer"] = {"login": login}
+        with self.assertRaises(gate.Refusal):
+            check(receipt("deepseek"))
+
+    def test_incomplete_dual_review_evidence_blocks_t1_and_t2(self):
+        pair = review_pair(self.HEAD)
+        for invalid in [
+            pair[:1], [pair[0], pair[0]], [pair[0], review_pair(self.BASE)[1]],
+            review_pair(self.HEAD, "2000-01-01T00:00:00Z"),
+            *[[pair[0], dict(pair[1], body=pair[1]["body"].replace(before, after))]
+              for before, after in [
+                  ('"batch_count": 1', '"batch_count": 2'),
+                  ('"fallback": false', '"fallback": true'),
+                  ('"coverage": "complete"', '"coverage": "partial"'),
+                  ('"unresolved_findings": false', '"unresolved_findings": true'),
+              ]],
+        ]:
+            with self.subTest(comments=invalid), mock.patch.object(gate, "paginate", return_value=invalid):
+                result = gate.ai_review_verdict("o/r", 7, self.HEAD, reviewer_ids=REVIEW_IDS)
+                self.assertNotEqual(result[0], "success")
 
     def test_evaluate_and_revalidate_respect_codex_required_and_ai_review_providers(self):
         pull = {
@@ -528,13 +651,7 @@ class EvaluatePolicyTests(unittest.TestCase):
             "changes": 2,
             "patch": "@@ -1 +1 @@\n+one\n",
         }
-        claude_comment = {
-            "user": {"login": "claude[bot]"},
-            "updated_at": "2026-11-14T09:00:00Z",
-            "body": '<!-- ai-review-receipt:v1 {"review":{"provider":"claude","commit_sha":"'
-            + self.HEAD
-            + '","status":"completed","unresolved_findings":0,"coverage":"complete"}} -->',
-        }
+        pair = review_pair(self.HEAD)
         clean_tree = {"truncated": False, "tree": [{"path": "app.py", "mode": "100644", "type": "blob"}]}
 
         def run_eval(policy, file_entry, tree_payload=clean_tree):
@@ -557,7 +674,7 @@ class EvaluatePolicyTests(unittest.TestCase):
                  mock.patch.object(gate, "shared_head", return_value=False), \
                  mock.patch.object(gate, "base_action_files", return_value=set()), \
                  mock.patch.object(gate, "paginate", side_effect=lambda p, params=None: (
-                     [claude_comment] if p.endswith("/comments") else []
+                     pair if p.endswith("/comments") else []
                  )), \
                  mock.patch.object(gate, "check_results", return_value=([], [], [], [])):
                 return gate.evaluate("o/r", 7)
@@ -577,6 +694,7 @@ class EvaluatePolicyTests(unittest.TestCase):
         multi_policy = {
             "codex_required": False,
             "ai_review_providers": ["codex", "claude"],
+            "reviewer_user_ids": REVIEW_IDS,
             "required_checks": ["test"],
             "_source": "main",
             "_sha256": "p2",
@@ -594,7 +712,7 @@ class EvaluatePolicyTests(unittest.TestCase):
              mock.patch.object(gate, "verify_script", return_value=None), \
              mock.patch.object(gate, "head_contains_base", return_value=(True, self.BASE)), \
              mock.patch.object(gate, "shared_head", return_value=False), \
-             mock.patch.object(gate, "paginate", return_value=[claude_comment]), \
+             mock.patch.object(gate, "paginate", return_value=pair), \
              mock.patch.object(gate, "check_results", return_value=([], [], [], [])):
             reval = {
                 "repo": "o/r",
@@ -612,6 +730,9 @@ class EvaluatePolicyTests(unittest.TestCase):
                 "policy_sha256": "p2",
             }
             gate.revalidate("o/r", reval)
+            pair.pop()
+            with self.assertRaises(gate.Refusal):
+                gate.revalidate("o/r", reval)
 
     def test_evaluate_rejects_symlinks_even_under_docs_and_handles_truncated_or_missing_trees(self):
         pull = {
@@ -779,6 +900,8 @@ class EvaluatePolicyTests(unittest.TestCase):
         self.assertEqual(policy_refs_seen, ["main"])
 
         trusted_policy = {
+            "ai_review_providers": ["codex", "claude"],
+            "reviewer_user_ids": REVIEW_IDS,
             "owner_login": "owner",
             "codex_required": False,
             "require_checks": False,
@@ -789,7 +912,7 @@ class EvaluatePolicyTests(unittest.TestCase):
             policy_path.write_bytes(raw_policy)
             with mock.patch.object(gate, "request", side_effect=fake_request), \
                  mock.patch.object(gate, "shared_head", return_value=False), \
-                 mock.patch.object(gate, "paginate", side_effect=lambda p, params=None: []), \
+                 mock.patch.object(gate, "paginate", side_effect=lambda p, params=None: review_pair(self.HEAD) if p.endswith("/comments") else []), \
                  mock.patch.object(gate, "live_label", return_value="owner-approved"):
                 verdict, reasons = gate.evaluate("o/r", 7, policy_file=str(policy_path))
                 self.assertEqual(reasons, [])
@@ -857,13 +980,14 @@ class EvaluatePolicyTests(unittest.TestCase):
             "owner_login": "owner",
             "codex_required": False,
             "ai_review_providers": ["codex", "claude"],
+            "reviewer_user_ids": REVIEW_IDS,
             "require_checks": False,
             "_source": "main",
             "_sha256": "p3",
         }
         pre_receipt = {
             "user": {"login": "claude[bot]"},
-            "updated_at": "2026-11-14T08:00:10Z",
+            "updated_at": "2000-01-01T08:00:10Z",
             "body": '<!-- ai-review-receipt:v1 {"review":{"provider":"claude","commit_sha":"'
             + self.HEAD
             + '","status":"completed","unresolved_findings":0,"coverage":"complete"}} -->',
@@ -873,7 +997,7 @@ class EvaluatePolicyTests(unittest.TestCase):
             "state": "success",
             "creator": {"login": gate.ACTIONS_BOT},
             "description": "owner-approved for PR 7 at event 101 on this head",
-            "updated_at": "2026-11-14T08:00:05Z",
+            "updated_at": "2000-01-01T08:00:05Z",
         }
         base_timeline = [
             {
@@ -881,9 +1005,9 @@ class EvaluatePolicyTests(unittest.TestCase):
                 "event": "labeled",
                 "label": {"name": "owner-approved"},
                 "actor": {"login": "owner"},
-                "created_at": "2026-11-14T08:00:00Z",
+                "created_at": "2000-01-01T08:00:00Z",
             },
-            {"event": "base_ref_changed", "created_at": "2026-11-14T08:05:00Z"},
+            {"event": "base_ref_changed", "created_at": "2000-01-01T08:05:00Z"},
         ]
 
         state = {
@@ -940,7 +1064,7 @@ class EvaluatePolicyTests(unittest.TestCase):
                     "event": "labeled",
                     "label": {"name": "owner-approved"},
                     "actor": {"login": "owner"},
-                    "created_at": "2026-11-14T08:10:00Z",
+                    "created_at": "2000-01-01T08:10:00Z",
                 }
             ]
             state["statuses"].append(
@@ -949,25 +1073,17 @@ class EvaluatePolicyTests(unittest.TestCase):
                     "state": "success",
                     "creator": {"login": gate.ACTIONS_BOT},
                     "description": "owner-approved for PR 7 at event 102 on this head",
-                    "updated_at": "2026-11-14T08:10:05Z",
+                    "updated_at": "2000-01-01T08:10:05Z",
                 }
             )
-            state["comments"].append(
-                {
-                    "user": {"login": "chatgpt-codex-connector[bot]"},
-                    "updated_at": "2026-11-14T08:10:10Z",
-                    "body": '<!-- codex-review-state:v1 {"code_review":{"commit_sha":"'
-                    + self.HEAD
-                    + '","status":"completed","has_unresolved_findings":false}} -->',
-                }
-            )
+            state["comments"].extend(review_pair(self.HEAD))
             ok_verdict, ok_reasons = gate.evaluate("o/r", 7)
             self.assertEqual(ok_reasons, [])
             self.assertEqual(ok_verdict["verdict"], "pass")
             gate.revalidate("o/r", ok_verdict)
 
             # A base toggle between evaluate and revalidate also causes revalidate to refuse.
-            state["timeline"].append({"event": "base_ref_changed", "created_at": "2026-11-14T08:15:00Z"})
+            state["timeline"].append({"event": "base_ref_changed", "created_at": "2100-01-01T00:00:00Z"})
             with self.assertRaises(gate.Refusal):
                 gate.revalidate("o/r", ok_verdict)
 
@@ -1089,8 +1205,8 @@ class EvaluatePolicyTests(unittest.TestCase):
                 "total_commits": 1,
             }
             fast_verdict, fast_reasons = gate.evaluate("o/r", 7)
-            self.assertEqual(fast_reasons, [])
-            self.assertEqual(fast_verdict["verdict"], "pass")
+            self.assertIn("No AI review providers configured", fast_reasons)
+            self.assertEqual(fast_verdict["verdict"], "fail")
             self.assertEqual(fast_verdict["tier"], "T1")
 
     def test_evaluate_fails_closed_on_missing_or_partial_compare_files(self):

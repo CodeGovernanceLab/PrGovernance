@@ -1506,6 +1506,12 @@ class MergeSignerTests(unittest.TestCase):
     BASE = "c" * 40
     MERGE = "b" * 40
 
+    def setUp(self):
+        # Isolate signer authorization from review receipt validation.
+        reviews = mock.patch.object(gate, "_review_verdict_for_policy", return_value=("success", ""))
+        reviews.start()
+        self.addCleanup(reviews.stop)
+
     def _fixtures(self, policy):
         pull = {
             "number": 7,

@@ -8,10 +8,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const gate = require('./gate.cjs');
 const runner = require('./runner.cjs');
-const { fixture, receiptMarker, labelEvent, clearRecord, HEAD, POLICY_SHA, NOW } = require('./fixtures.cjs');
+const { fixture, dualReview, labelEvent, clearRecord, HEAD, POLICY_SHA, NOW } = require('./fixtures.cjs');
 
 const evaluate = f => gate.evaluate(f.snapshot, f.policy, POLICY_SHA, NOW);
-const highRisk = () => receiptMarker(fixture({ path: 'config/settings.json' }));
+const highRisk = () => dualReview(fixture({ path: 'config/settings.json' }));
 
 test('an owner label added by the owner and bound to the head clears high risk', () => {
   const f = highRisk();
@@ -167,9 +167,9 @@ test('no label bypasses the pull request template', () => {
 });
 
 test('low risk needs no label, so an unbound label changes nothing', () => {
-  const withLabel = receiptMarker(fixture({ path: 'src/view.js' }));
+  const withLabel = dualReview(fixture({ path: 'src/view.js' }));
   labelEvent(withLabel);
-  const withoutLabel = receiptMarker(fixture({ path: 'src/view.js' }));
+  const withoutLabel = dualReview(fixture({ path: 'src/view.js' }));
   assert.equal(evaluate(withLabel).allowed, true);
   assert.equal(evaluate(withLabel).evidence_sha256, evaluate(withoutLabel).evidence_sha256);
 });

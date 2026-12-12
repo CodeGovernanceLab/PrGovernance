@@ -177,19 +177,22 @@ trusted copy.
   file is still in the objects; rotate it if it ever appears in a finding.
 - Review before merge still applies: open a pull request, run `audit` from the
   installed copy on the branch, and merge through `"$hooks/merge_gate.py"`
-  only after it passes. By default (`"codex_required": true`), `merge_gate.py`
-  strictly requires a Codex receipt (`codex-review-receipt:v1`,
-  `codex-review-state:v1`, or `ai-review-receipt:v1` authored by
-  `chatgpt-codex-connector[bot]`). All three receipt formats require explicit
-  `status == "completed"` (native bare `<!-- codex-review-receipt:v1 -->` prose
-  markers without JSON payload are skipped). Setting `"codex_required": false` with
-  `"ai_review_providers": ["codex", "claude", "cursor"]` in
-  `governance/policy.json` opts into single-AI-receipt review across the listed
-  providers (`chatgpt-codex-connector[bot]`, `claude[bot]`, or `cursor[bot]`)
-  with author-matched `ai-review-receipt:v1`, explicit complete coverage on
-  receipt markers, and no unresolved blocking findings on the current head
-  (default `blocking_severity` is `P2`: `P0`/`CRITICAL`, `P1`/`HIGH`, and
-  `P2`/`MEDIUM` block; `P3`/`LOW` stays advisory).
+  only after it passes. T1 and T2 require two trusted bot identities on the
+  current head, including verified T1 repins. The gate checks again at merge.
+- Set `reviewer_user_ids` in the trusted policy to a mapping from bot login to
+  numeric GitHub user ID. Each login also needs an allowed provider.
+- To admit a dedicated second bot, set `verification_reviewer` to an object
+  with its pinned `login` and `provider`. Include that provider in
+  `ai_review_providers`. The receipt must declare the configured provider.
+  The binding cannot override a built-in login or admit another bot.
+- The original reviewer restrictions still apply. A dedicated bot can supply
+  only one vote. If the policy mandates a particular reviewer, its own
+  complete receipt is still required. Verify both identities before rolling
+  out this gate.
+- Each bot must emit the full-batch receipt described in
+  [review evidence](../pr-governance/README.md#risk-tiers).
+  `max_evidence_age_hours` defaults to 168 and accepts integers from 1 to 720.
+  A base change invalidates earlier evidence. Preserve any required T2 label.
 - If `governance/policy.json` is not on the repository default branch yet,
   `merge_gate.py --pr <number>` refuses instead of falling back to the pull
   request head. Pass an out-of-band trusted `--policy-file <path>` (outside the

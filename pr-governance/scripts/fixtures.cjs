@@ -148,11 +148,27 @@ function clearRecord(clone, record, options = {}) {
   return clone;
 }
 
+function dualReview(clone, second = {}) {
+  const other = { provider: 'cursor', app_id: 3, user_id: 303, login: 'second[bot]' };
+  clone.policy.reviewers = [clone.policy.reviewer, other];
+  for (const actor of clone.policy.reviewers) {
+    const review = {
+      provider: actor.provider, commit_sha: HEAD, status: 'completed', coverage: 'complete',
+      unresolved_findings: false, batch_count: 1,
+      batches: [{ model: 'example', coverage: 'complete', fallback: false, unresolved_findings: false }],
+      ...(actor === other ? second : {}),
+    };
+    rawComment(clone, `<!-- ai-review-receipt:v1 ${JSON.stringify({ review })} -->`,
+      { user: { id: actor.user_id, login: actor.login, type: 'Bot' } });
+  }
+  return clone;
+}
+
 function approve(clone) {
   return receiptMarker(clone);
 }
 
 module.exports = {
   policy, HEAD, BASE, POLICY_SHA, NOW, COMPLETE_TEMPLATE, at,
-  fixture, stateMarker, receiptMarker, rawComment, thread, labelEvent, clearRecord, approve,
+  fixture, dualReview, stateMarker, receiptMarker, rawComment, thread, labelEvent, clearRecord, approve,
 };

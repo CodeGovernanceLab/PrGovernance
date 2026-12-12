@@ -4,9 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const gate = require('./gate.cjs');
 const runner = require('./runner.cjs');
-const { fixture, receiptMarker, labelEvent, clearRecord, HEAD, BASE, POLICY_SHA, NOW } = require('./fixtures.cjs');
+const { fixture, dualReview, labelEvent, clearRecord, HEAD, BASE, POLICY_SHA, NOW } = require('./fixtures.cjs');
 
-const POLICY = fixture().policy;
+const POLICY = dualReview(fixture()).policy;
 
 function mock(f, options = {}) {
   const statuses = [];
@@ -229,7 +229,7 @@ test('a verified dependabot manifest bump merges without a clearing label', asyn
   const commits = [{ author: { id: 49699333, login: 'dependabot[bot]' },
     committer: { id: 49699333, login: 'web-flow' },
     commit: { verification: { verified: true } } }];
-  const f = receiptMarker(fixture({ files: [bubble], commits }));
+  const f = dualReview(fixture({ files: [bubble], commits }));
   f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
   f.snapshot.dependabotPolicy = { files: ['.github/requirements-ci.txt'], action_files: [] };
   const m = mock(f);
@@ -246,7 +246,7 @@ function dependabotRepin(workflowText) {
     patch: `@@ -1 +1 @@\n-      - uses: actions/checkout@${pin(1)}\n+      - uses: actions/checkout@${pin(2)}` };
   const commits = [{ author: { id: 49699333, login: 'dependabot[bot]' },
     committer: { id: 49699333, login: 'web-flow' }, commit: { verification: { verified: true } } }];
-  const f = receiptMarker(fixture({ files: [file], commits }));
+  const f = dualReview(fixture({ files: [file], commits }));
   f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
   const m = mock(f);
   const getContent = m.github.rest.repos.getContent;
@@ -268,7 +268,7 @@ test('a dependabot repin in a workflow that is unprivileged at head needs no cle
 });
 
 test('a reviewed pull request publishes three success statuses and fails nothing', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const m = mock(f);
   await runMock(m);
   assert.deepEqual(states(m), [['pr-template', 'success'], ['ai-review', 'success'], ['risk-gate', 'success']]);
@@ -278,7 +278,7 @@ test('a reviewed pull request publishes three success statuses and fails nothing
 });
 
 test('an incomplete template publishes a blocking status without failing the run', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   f.snapshot.pr.body = 'Nothing useful.';
   const m = mock(f);
   await runMock(m);
@@ -288,7 +288,7 @@ test('an incomplete template publishes a blocking status without failing the run
 });
 
 test('an unchanged sweep appends no statuses and reports nothing', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const first = mock(f);
   await runMock(first);
   assert.equal(first.statuses.length, 3);
@@ -302,7 +302,7 @@ test('an unchanged sweep appends no statuses and reports nothing', async () => {
 });
 
 test('a matching status from another publisher is replaced, not trusted', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   await runMock(mock(f));
   for (const status of f.snapshot.statuses) status.creator = { id: 1, login: 'author' };
   const m = mock(f);
@@ -331,7 +331,7 @@ test('a non default base branch is refused', async () => {
 // ---------------------------------------------------------- base outdated ---
 
 test('a stale base publishes a base-outdated verdict without failing the sweep', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   f.snapshot.pr.base.sha = 'e'.repeat(40);
   const m = mock(f);
   await runMock(m);
@@ -350,7 +350,7 @@ test('a stale base publishes a base-outdated verdict without failing the sweep',
 });
 
 test('a stale base still reports an incomplete template', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   f.snapshot.pr.base.sha = 'e'.repeat(40);
   f.snapshot.pr.body = 'Nothing useful.';
   const m = mock(f);
@@ -360,7 +360,7 @@ test('a stale base still reports an incomplete template', async () => {
 });
 
 test('one stale pull request does not stop the sweep from evaluating the rest', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const other = '9'.repeat(40);
   const m = mock(f, { eventName: 'push', open: [{ number: 42, head: { sha: HEAD } }, { number: 43, head: { sha: other } }] });
   m.context.payload = {};
@@ -384,7 +384,7 @@ test('one stale pull request does not stop the sweep from evaluating the rest', 
 });
 
 test('schedule sweep publishes blocking R2 status without failing the sweep job', async () => {
-  const f = receiptMarker(fixture({ path: 'config/settings.json' }));
+  const f = dualReview(fixture({ path: 'config/settings.json' }));
   const m = mock(f, { eventName: 'schedule', open: [{ number: 42, head: { sha: HEAD } }] });
   m.context.payload = {};
   const result = await runMock(m);
@@ -411,7 +411,7 @@ test('schedule sweep fails the job when an evaluation error occurs', async () =>
 });
 
 test('pull_request_target blocks an R2 PR without a clearing label and stays green', async () => {
-  const f = receiptMarker(fixture({ path: 'config/settings.json' }));
+  const f = dualReview(fixture({ path: 'config/settings.json' }));
   const m = mock(f, { eventName: 'pull_request_target' });
   const result = await runMock(m);
   // The required `risk-gate` status carries the block; the run itself only
@@ -425,7 +425,7 @@ test('pull_request_target blocks an R2 PR without a clearing label and stays gre
 // ------------------------------------------------------------ shared head ---
 
 test('a shared head publishes error statuses and never a pass', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const m = mock(f, { open: [{ number: 42, head: { sha: HEAD } }, { number: 99, head: { sha: HEAD } }] });
   const result = await runMock(m);
   assert.deepEqual(states(m), [['pr-template', 'error'], ['ai-review', 'error'], ['risk-gate', 'error']]);
@@ -435,7 +435,7 @@ test('a shared head publishes error statuses and never a pass', async () => {
 });
 
 test('a sibling that appears during evaluation still blocks the pass', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const m = mock(f);
   let lists = 0;
   const list = m.github.paginate;
@@ -456,7 +456,7 @@ test('a sibling that appears during evaluation still blocks the pass', async () 
 // ------------------------------------------------------------ status limit ---
 
 test('a context with 998 statuses still publishes a real verdict', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   f.snapshot.statuses = Array.from({ length: 998 }, () => ({ context: 'risk-gate', state: 'success',
     description: 'Old success', creator: { id: 41898282, login: 'github-actions[bot]' } }));
   const m = mock(f);
@@ -466,7 +466,7 @@ test('a context with 998 statuses still publishes a real verdict', async () => {
 });
 
 test('the last status slot is reserved for a blocking state', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   f.snapshot.statuses = Array.from({ length: 999 }, () => ({ context: 'risk-gate', state: 'success',
     description: 'Old success', creator: { id: 41898282, login: 'github-actions[bot]' } }));
   const m = mock(f);
@@ -480,7 +480,7 @@ test('the last status slot is reserved for a blocking state', async () => {
 });
 
 test('an exhausted context reports failure and never claims publication', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   f.snapshot.statuses = Array.from({ length: 1000 }, () => ({ context: 'risk-gate', state: 'success',
     description: 'Old success', creator: { id: 41898282, login: 'github-actions[bot]' } }));
   const m = mock(f);
@@ -494,7 +494,7 @@ test('an exhausted context reports failure and never claims publication', async 
 
 for (const field of ['head', 'base', 'body', 'evidence', 'thread', 'labels', 'policy']) {
   test(`a concurrent ${field} change during evaluation publishes only errors`, async () => {
-    const f = receiptMarker(fixture());
+    const f = dualReview(fixture());
     const m = mock(f);
     let reads = 0;
     const get = m.github.rest.pulls.get;
@@ -527,7 +527,7 @@ test('an unavailable API publishes errors and never a success', async () => {
 });
 
 test('a policy that cannot be read marks every target and fails', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const m = mock(f);
   const policy = gate.evaluate(f.snapshot, f.policy, POLICY_SHA, NOW);
   assert.equal(policy.allowed, true);
@@ -541,7 +541,7 @@ test('a policy that cannot be read marks every target and fails', async () => {
 // ------------------------------------------------------------------ modes ---
 
 test('local mode evaluates and claims nothing', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const policy = { ...POLICY, mode: 'local' };
   const m = mock(f);
   await runMock(m, { policy });
@@ -551,7 +551,7 @@ test('local mode evaluates and claims nothing', async () => {
 });
 
 test('report only mode publishes advisory statuses and never fails the run', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   f.snapshot.pr.body = 'Nothing useful.';
   const m = mock(f);
   await runMock(m, { policy: { ...POLICY, mode: 'report-only' } });
@@ -564,7 +564,7 @@ test('report only mode publishes advisory statuses and never fails the run', asy
 // -------------------------------------------------------------- disclosure ---
 
 test('no comment body is echoed into a status or the summary', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const marker = 'SECRET-PROSE-THAT-MUST-NOT-APPEAR';
   f.snapshot.comments[0].body += `\n${marker}\n`;
   const m = mock(f);
@@ -574,7 +574,7 @@ test('no comment body is echoed into a status or the summary', async () => {
 });
 
 test('labels bound to a stale head are reported in the summary, not trusted', async () => {
-  const f = receiptMarker(fixture({ path: 'config/settings.json' }));
+  const f = dualReview(fixture({ path: 'config/settings.json' }));
   const record = labelEvent(f);
   clearRecord(f, record);
   const m = mock(f);
@@ -616,7 +616,7 @@ test('a failing status publication does not abort later pull requests', async ()
 // ------------------------------------------------------- complete diff fallback ---
 
 function missingPatch(options = {}) {
-  const f = receiptMarker(fixture(options));
+  const f = dualReview(fixture(options));
   const original = f.snapshot.files[0].patch;
   delete f.snapshot.files[0].patch;
   const m = mock(f);
@@ -654,7 +654,7 @@ test('a truncated REST patch is recovered without weakening patch accounting', a
 
 function binaryDeletion(filename = 'assets/example.png') {
   const file = { filename, status: 'removed', sha: 'd'.repeat(40), additions: 0, deletions: 0 };
-  const m = mock(receiptMarker(fixture({ files: [file] })));
+  const m = mock(dualReview(fixture({ files: [file] })));
   const diff = `diff --git a/${filename} b/${filename}\ndeleted file mode 100644\n`
     + `index ${file.sha.slice(0, 9)}..000000000\nBinary files a/${filename} and /dev/null differ\n`;
   const repository = {
@@ -685,7 +685,7 @@ test('an immutable comparison and both Git objects prove a binary deletion', asy
 function emptyDeletion(sha = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', index = 'e69de29bb') {
   const filename = 'src/pkg/__init__.py';
   const file = { filename, status: 'removed', sha, additions: 0, deletions: 0 };
-  const m = mock(receiptMarker(fixture({ files: [file] })));
+  const m = mock(dualReview(fixture({ files: [file] })));
   m.github.rest.repos.compareCommitsWithBasehead = async () => ({
     data: `diff --git a/${filename} b/${filename}\ndeleted file mode 100644\nindex ${index}..000000000\n` });
   return m;
@@ -748,7 +748,7 @@ for (const [name, mutate] of [
 
 function binaryChange(status = 'modified', filename = 'site-icons/example/icon-192.png') {
   const file = { filename, status, sha: 'b'.repeat(40), additions: 0, deletions: 0 };
-  const m = mock(receiptMarker(fixture({ files: [file] })));
+  const m = mock(dualReview(fixture({ files: [file] })));
   const diff = status === 'added'
     ? `diff --git a/${filename} b/${filename}\nnew file mode 100644\n`
       + `index 000000000..${file.sha.slice(0, 9)}\nBinary files /dev/null and b/${filename} differ\n`
@@ -871,7 +871,7 @@ test('typed HTTP failure diagnostics never expose exception text, code or respon
 });
 
 test('an untyped exception stays blocking without disclosing arbitrary values', async () => {
-  const m = mock(receiptMarker(fixture()));
+  const m = mock(dualReview(fixture()));
   m.github.paginate = async () => { throw Object.assign(new Error('PRIVATE-ERROR-TEXT'), { code: 'PRIVATE-CODE', name: 'PRIVATE-NAME' }); };
   const result = await runMock(m);
   assert.equal(result.failures[0].message, 'EVALUATION_ERROR');
@@ -882,7 +882,7 @@ test('an untyped exception stays blocking without disclosing arbitrary values', 
 
 
 test('large generated lines recover without changing the evaluated binding', async () => {
-  const f = receiptMarker(fixture());
+  const f = dualReview(fixture());
   const file = f.snapshot.files[0];
   const patch = `@@ -1 +1 @@\n-${'a'.repeat(100000)}\n+${'b'.repeat(100000)}`;
   file.patch = patch;
@@ -924,7 +924,7 @@ test('an encoded path without an exact header is refused instead of guessed', as
 });
 
 test('an unrelated workflow commit on base preserves existing ai-review and risk-gate verdicts', async () => {
-  const f = receiptMarker(fixture({ path: 'src/life/page.js' }));
+  const f = dualReview(fixture({ path: 'src/life/page.js' }));
   f.snapshot.pr.base.sha = 'e'.repeat(40);
   const m = mock(f);
   m.github.rest.repos.compareCommitsWithBasehead = async () => ({
@@ -937,7 +937,7 @@ test('an unrelated workflow commit on base preserves existing ai-review and risk
 });
 
 test('a base commit overlapping a PR file still publishes base-outdated', async () => {
-  const f = receiptMarker(fixture({ path: 'src/life/page.js' }));
+  const f = dualReview(fixture({ path: 'src/life/page.js' }));
   f.snapshot.pr.base.sha = 'e'.repeat(40);
   const m = mock(f);
   m.github.rest.repos.compareCommitsWithBasehead = async () => ({
