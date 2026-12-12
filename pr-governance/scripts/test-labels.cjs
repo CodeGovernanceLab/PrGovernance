@@ -41,18 +41,34 @@ test('an owner login with the wrong numeric id never counts', () => {
   assert.equal(evaluate(f).labels.applied, null);
 });
 
-test('an agent label counts from any actor and records who added it', () => {
-  for (const actor of [{ id: 5, login: 'author' }, { id: 4242, login: 'some-agent[bot]' }]) {
+const coordinator = { id: 999, login: 'coordinator[bot]', type: 'Bot' };
+
+test('only a configured independent coordinator can clear the current head', () => {
+  for (const [id, actor] of [
+    [undefined, coordinator],
+    [999, { id: 5, login: 'author', type: 'User' }],
+    [999, { ...coordinator, id: 4242 }],
+    [999, { ...coordinator, type: 'User' }],
+    [7, { ...coordinator, id: 7 }],
+  ]) {
     const f = highRisk();
-    const record = labelEvent(f, { name: 'agent-approved', actor });
-    clearRecord(f, record);
+    if (id) f.policy.coordinator_user_id = id;
+    clearRecord(f, labelEvent(f, { name: 'agent-approved', actor }));
     const result = evaluate(f);
-    assert.equal(result.allowed, true);
-    assert.equal(result.labels.applied, 'agent');
-    assert.deepEqual(result.labels.records['agent-approved'], { event_id: record.id,
-      actor_id: actor.id, actor_login: actor.login });
-    assert.match(result.statuses.at(-1).description, /cleared by agent-approved, NOT confirmed by the owner/);
+    assert.equal(result.allowed, false);
+    assert.equal(result.labels.applied, null);
   }
+  const f = highRisk();
+  f.policy.coordinator_user_id = coordinator.id;
+  const event = labelEvent(f, { name: 'agent-approved', actor: coordinator });
+  clearRecord(f, event);
+  const result = evaluate(f);
+  assert.equal(result.allowed, true);
+  assert.equal(result.labels.applied, 'agent');
+  assert.deepEqual(result.labels.records['agent-approved'], {
+    event_id: event.id, actor_id: coordinator.id, actor_login: coordinator.login,
+  });
+  assert.match(result.statuses.at(-1).description, /cleared by agent-approved, NOT confirmed by the owner/);
 });
 
 test('a label without a head-bound record never clears high risk', () => {
@@ -118,7 +134,8 @@ test('a bound owner label outranks a bound agent label on the same head', () => 
   const f = highRisk();
   const owner = labelEvent(f, { id: 5000, name: 'owner-approved' });
   clearRecord(f, owner);
-  const agent = labelEvent(f, { id: 5001, name: 'agent-approved', actor: { id: 5, login: 'author' } });
+  f.policy.coordinator_user_id = coordinator.id;
+  const agent = labelEvent(f, { id: 5001, name: 'agent-approved', actor: coordinator });
   clearRecord(f, agent);
   assert.equal(evaluate(f).labels.applied, 'owner');
 });
@@ -126,7 +143,8 @@ test('a bound owner label outranks a bound agent label on the same head', () => 
 test('a bound agent label still clears high risk when the owner label is unbound', () => {
   const f = highRisk();
   labelEvent(f, { id: 5000, name: 'owner-approved' });
-  const agent = labelEvent(f, { id: 5001, name: 'agent-approved', actor: { id: 5, login: 'author' } });
+  f.policy.coordinator_user_id = coordinator.id;
+  const agent = labelEvent(f, { id: 5001, name: 'agent-approved', actor: coordinator });
   clearRecord(f, agent);
   const result = evaluate(f);
   assert.equal(result.allowed, true);

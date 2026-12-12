@@ -10,7 +10,7 @@ const SCHEMA = 'pr-governance/v3';
 const MODES = ['enforce', 'local', 'report-only'];
 const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
-const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewer', 'reviewers', 'review_routing',
+const POLICY_OPTIONAL_FIELDS = ['owner', 'coordinator_user_id', 'reviewer', 'reviewers', 'review_routing',
   'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
   'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'];
 // A policy file may leave the reviewer identity to protected configuration, so
@@ -239,6 +239,10 @@ function validatePolicy(policy) {
     sameKeys(policy.owner, OWNER_FIELDS, 'owner');
     assert(isPositiveId(policy.owner.user_id), 'Invalid owner user id');
     assert(typeof policy.owner.login === 'string' && policy.owner.login.length > 0, 'Invalid owner login');
+  }
+  if (policy.coordinator_user_id !== undefined) {
+    assert(isPositiveId(policy.coordinator_user_id) && policy.coordinator_user_id !== policy.owner?.user_id,
+      'Invalid coordinator user id');
   }
   for (const field of ['r0_paths', 'r2_paths', 'owner_approval_paths']) {
     if (field === 'owner_approval_paths' && policy[field] === undefined) continue;
@@ -869,10 +873,11 @@ function labelEvidence(snapshot, policy) {
       .sort((left, right) => right.id - left.id)[0];
     if (!latest || latest.event !== 'labeled') continue;
     if (!present.has(name)) continue;
-    // The owner label claims a human confirmation; only the configured owner id
-    // can carry that claim. Any actor may claim agent-approved, and the actor is
-    // recorded in the digest because the label API already requires write access.
+    // A label is not an approval until its actor and event are bound to this head.
     if (name === 'owner-approved' && latest.actor?.id !== policy.owner?.user_id) continue;
+    if (name === 'agent-approved' && (latest.actor?.type !== 'Bot'
+        || latest.actor.id !== policy.coordinator_user_id
+        || !isPositiveId(snapshot.pr.user?.id) || latest.actor.id === snapshot.pr.user.id)) continue;
     if (!Number.isSafeInteger(latest.id) || latest.id < 1 || !Number.isSafeInteger(latest.actor?.id)) continue;
     const expected = `${name} for PR ${snapshot.pr.number} at event ${latest.id} on this head`;
     const bound = (snapshot.statuses || []).some(status => status.context === 'clearing-label'

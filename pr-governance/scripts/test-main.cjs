@@ -36,6 +36,7 @@ async function load(policy, environment) {
   try {
     return await main.loadPolicy(githubFor(policy), context, 'main');
   } finally {
+    delete process.env.GOVERNANCE_COORDINATOR_USER_ID;
     delete process.env.GOVERNANCE_OWNER_ID;
     delete process.env.GOVERNANCE_OWNER_LOGIN;
     delete process.env.GOVERNANCE_REVIEWER_APP_ID;
@@ -271,3 +272,13 @@ test('an unreadable policy publishes blocking statuses instead of stale successe
   assert.equal(failed.length, 1);
 });
 
+
+test('only protected configuration can designate a coordinator', async () => {
+  const env = { GOVERNANCE_OWNER_ID: '42', GOVERNANCE_OWNER_LOGIN: 'owner' };
+  const raw = { ...POLICY, coordinator_user_id: 101 };
+  assert.equal((await load(raw, env)).policy.coordinator_user_id, undefined);
+  assert.equal((await load(raw, { ...env, GOVERNANCE_COORDINATOR_USER_ID: '999' })).policy.coordinator_user_id, 999);
+  for (const id of ['-2', '42', 'oops']) {
+    await assert.rejects(load(raw, { ...env, GOVERNANCE_COORDINATOR_USER_ID: id }), /coordinator/);
+  }
+});

@@ -244,7 +244,8 @@ test('a bound owner label clears high risk and names the human approval', () => 
 
 test('a bound agent label clears high risk and names the agent approval', () => {
   const f = dualReview(fixture({ path: 'config/app.json' }));
-  const record = labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' } });
+  f.policy.coordinator_user_id = 999;
+  const record = labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } });
   clearRecord(f, record);
   const result = evaluate(f);
   assert.equal(result.allowed, true);
@@ -714,7 +715,8 @@ test('require_clearing_label_on_r2: false allows AI-reviewed R2 PR without label
 test('require_owner_approval_on_r2: true rejects agent-approved and requires owner-approved', () => {
   const agentOnly = dualReview(fixture({ path: 'config/app.json' }));
   agentOnly.policy.require_owner_approval_on_r2 = true;
-  clearRecord(agentOnly, labelEvent(agentOnly, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  agentOnly.policy.coordinator_user_id = 999;
+  clearRecord(agentOnly, labelEvent(agentOnly, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } }));
   const denied = evaluate(agentOnly);
   assert.equal(denied.allowed, false);
   const deniedGate = denied.statuses.find(s => s.context === 'risk-gate');
@@ -983,7 +985,8 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
   const uiSettings = dualReview(fixture({ path: 'web/ui_settings.json' }));
   uiSettings.policy.require_owner_approval_on_r2 = true;
   uiSettings.policy.owner_approval_paths = ['execution/', 'risk/'];
-  clearRecord(uiSettings, labelEvent(uiSettings, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  uiSettings.policy.coordinator_user_id = 999;
+  clearRecord(uiSettings, labelEvent(uiSettings, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } }));
   const uiRes = evaluate(uiSettings);
   assert.equal(uiRes.tier, 'R2');
   assert.equal(uiRes.allowed, true);
@@ -993,7 +996,8 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
   const execChange = dualReview(fixture({ path: 'execution/order_router.py' }));
   execChange.policy.require_owner_approval_on_r2 = true;
   execChange.policy.owner_approval_paths = ['execution/', 'risk/'];
-  clearRecord(execChange, labelEvent(execChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  execChange.policy.coordinator_user_id = 999;
+  clearRecord(execChange, labelEvent(execChange, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } }));
   const execRes = evaluate(execChange);
   assert.equal(execRes.allowed, false);
   assert.equal(execRes.statuses.find(s => s.context === 'risk-gate').description, 'R2: needs owner-approved');
@@ -1002,7 +1006,8 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
   const wfChange = dualReview(fixture({ path: '.github/workflows/ci.yml' }));
   wfChange.policy.require_owner_approval_on_r2 = true;
   wfChange.policy.owner_approval_paths = ['execution/'];
-  clearRecord(wfChange, labelEvent(wfChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  wfChange.policy.coordinator_user_id = 999;
+  clearRecord(wfChange, labelEvent(wfChange, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } }));
   assert.equal(evaluate(wfChange).allowed, false);
 
   // Test-skip directive always remains a redline even with scoped owner_approval_paths.
@@ -1012,7 +1017,8 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
   skipChange.snapshot.files[0].deletions = 0;
   skipChange.policy.require_owner_approval_on_r2 = true;
   skipChange.policy.owner_approval_paths = ['execution/'];
-  clearRecord(skipChange, labelEvent(skipChange, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  skipChange.policy.coordinator_user_id = 999;
+  clearRecord(skipChange, labelEvent(skipChange, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } }));
   assert.equal(evaluate(skipChange).allowed, false);
 
   // Core governance tooling, CODEOWNERS, real .env, secret material, and unlisted owner_approval_paths
@@ -1029,7 +1035,8 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
     f.policy.r2_paths = [];
     f.policy.require_owner_approval_on_r2 = true;
     f.policy.owner_approval_paths = ['custom_core/'];
-    clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+    f.policy.coordinator_user_id = 999;
+    clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } }));
     const res = evaluate(f);
     assert.equal(res.tier, 'R2', `${redlinePath} must escalate to R2`);
     assert.equal(res.allowed, false, `${redlinePath} must reject agent-approved`);

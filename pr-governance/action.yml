@@ -25,6 +25,7 @@ runs:
       uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
       env:
         GOVERNANCE_ACTION_PATH: ${{ github.action_path }}
+        GOVERNANCE_COORDINATOR_USER_ID: ${{ vars.GOVERNANCE_COORDINATOR_USER_ID }}
         GOVERNANCE_RECORD_LABEL: ${{ inputs.record-label }}
       with:
         script: |

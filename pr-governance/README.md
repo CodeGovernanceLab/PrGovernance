@@ -110,10 +110,15 @@ be read still blocks.
 thread blocks. A repository that records findings in the receipt can set it to
 `false` so one stale thread cannot park every later change.
 
-Clearing labels: `owner-approved` (owner only) and `agent-approved` (any actor
-with write permission). A label added by a coding agent is evidence that the
-agent judged the change, not a substitute for the reviewer receipt. Only the
-owner may add or remove `owner-approved`; agents must never touch it.
+Only the owner may add or remove `owner-approved`. Set the protected repository
+or organization variable `GOVERNANCE_COORDINATOR_USER_ID` to the numeric bot
+user ID of the authorized Coordinator before updating the action reference.
+Use the bot account ID, distinct from the owner, App and installation IDs.
+
+The action ignores any coordinator supplied by a repository policy. Without a
+configured ID, no `agent-approved` event qualifies. The Coordinator cannot
+clear its own PR. Both labels require a live event bound to the evaluated
+head. Neither label supplies independent review evidence.
 
 ## Files
 

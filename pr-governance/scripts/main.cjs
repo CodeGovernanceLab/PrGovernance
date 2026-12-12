@@ -50,6 +50,10 @@ async function loadPolicy(github, context, branch) {
   }
   const owner = configuredOwner();
   if (owner) policy.owner = owner;
+  // A repository policy must not be able to appoint its own clearing bot.
+  delete policy.coordinator_user_id;
+  const coordinatorId = process.env.GOVERNANCE_COORDINATOR_USER_ID;
+  if (coordinatorId) policy.coordinator_user_id = Number(coordinatorId);
   // Protected configuration overrides the committed policy, but a repository
   // that keeps accounts in policy.json keeps working too. The shared resolver
   // fails closed with every accepted input named when none is configured.
