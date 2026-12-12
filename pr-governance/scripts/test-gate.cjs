@@ -398,6 +398,17 @@ test('an owner label applied after the receipt accepts findings milder than P1',
   assert.equal(early.allowed, false);
 });
 
+test('a receipt edited after the owner label is not accepted', () => {
+  const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
+  const receipt = f.snapshot.comments.at(-1);
+  receipt.body += '\n- **[MEDIUM]** config/app.json: added after approval\n';
+  clearRecord(f, labelEvent(f, { at: -10 }));
+  receipt.updated_at = new Date((NOW - 5) * 1000).toISOString();
+  const result = evaluate(f);
+  assert.equal(result.review.reason, 'review_findings');
+  assert.equal(result.allowed, false);
+});
+
 test('an agent label does not accept findings', () => {
   const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
   f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** config/app.json: disputed\n';

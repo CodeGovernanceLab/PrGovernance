@@ -917,7 +917,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const threads = unresolvedReviewerThreads(snapshot, policy);
   // Reviewer evidence is required at every tier except verified patch/minor
   // Dependabot updates that remain below R2 (covered by CI and Gitleaks).
-  const ownerEventId = labels.applied === 'owner' ? labels.records['owner-approved'].event_id : null;
+  const ownerEventId = labels.applied === 'owner' ? labels.records['owner-approved']?.event_id : null;
   const ownerEvent = ownerEventId && snapshot.timeline.find(event => event.id === ownerEventId);
   const reviewPolicy = { ...policy, blocking_severity: effectiveBlockingSeverity(policy, risk.tier),
     owner_accepted_at: ownerEvent ? Date.parse(ownerEvent.created_at) : null };

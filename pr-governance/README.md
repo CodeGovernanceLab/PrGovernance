@@ -95,6 +95,9 @@ an entry keeps `blocking_severity`. A policy without the field gets the
 organization default: R0 and R1 block only on `P1` and above (or the
 repository's own value when it is already more lenient), and R2 keeps
 `blocking_severity`. A medium finding on ordinary code is therefore advisory.
+A repository that wants R0/R1 stricter than `P1` must set
+`blocking_severity_by_tier`; a stricter `blocking_severity` alone is relaxed
+to `P1` there.
 
 The owner's `owner-approved` label on the evaluated head, applied after a
 receipt was posted, accepts that receipt's findings milder than `P1` at any
