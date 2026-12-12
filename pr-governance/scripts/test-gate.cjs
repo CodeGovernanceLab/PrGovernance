@@ -59,7 +59,7 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
   const validated = ['version', 'mode', 'r0_paths', 'r2_paths',
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
   assert.deepEqual(declared, [...validated, 'owner', 'reviewer', 'reviewers', 'review_routing',
-    'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
+    'max_r1_diff_lines', 'blocking_severity', 'blocking_severity_by_tier', 'block_unresolved_threads',
     'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
@@ -84,6 +84,9 @@ for (const [name, mutate] of [
   ['non boolean dependabot flag', policy => { policy.dependabot_template_exemption = 'yes'; }],
   ['zero evidence age', policy => { policy.max_evidence_age_hours = 0; }],
   ['excessive evidence age', policy => { policy.max_evidence_age_hours = 100000; }],
+  ['unknown severity tier', policy => { policy.blocking_severity_by_tier = { R3: 'P1' }; }],
+  ['invalid tier severity', policy => { policy.blocking_severity_by_tier = { R1: 'MEDIUM' }; }],
+  ['array tier severity', policy => { policy.blocking_severity_by_tier = ['P1']; }],
 ]) test(`policy validation rejects ${name}`, () => {
   const f = fixture();
   mutate(f.policy);
@@ -343,9 +346,11 @@ test('a marker that understates a severe body finding still blocks', () => {
   assert.equal(evaluate(f).review.reason, 'review_findings');
 });
 
-test('a medium or higher finding blocks by default', () => {
+const withoutTierSeverity = () => fixture({ policy: policy => { delete policy.blocking_severity_by_tier; } });
+
+test('without a tier override a medium or higher finding blocks', () => {
   for (const label of ['MEDIUM', 'HIGH', 'CRITICAL']) {
-    const f = receiptMarker(fixture(), { unresolved_findings: true });
+    const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
     f.snapshot.comments.at(-1).body += `\n- **[${label}]** src/view.js: drops the lock\n`;
     assert.equal(evaluate(f).review.reason, 'review_findings', label);
   }
@@ -364,7 +369,7 @@ test('structured severity wins over the prose and an absent severity blocks', ()
 
 test('the policy threshold moves what blocks', () => {
   const make = () => {
-    const f = receiptMarker(fixture(), { unresolved_findings: true });
+    const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
     f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** src/view.js: confirm the range\n';
     return f;
   };
@@ -376,6 +381,30 @@ test('the policy threshold moves what blocks', () => {
   const loose = make();
   loose.policy.blocking_severity = 'P0';
   assert.equal(evaluate(loose).review.reason, 'review_advisory');
+});
+
+test('the shipped tier thresholds block only severe findings below R2', () => {
+  const make = (label, path) => {
+    const f = receiptMarker(fixture({ path }), { unresolved_findings: true });
+    f.snapshot.comments.at(-1).body += `\n- **[${label}]** ${path}: confirm the range\n`;
+    return evaluate(f);
+  };
+  const mediumR1 = make('MEDIUM', 'src/view.js');
+  assert.equal(mediumR1.tier, 'R1');
+  assert.equal(mediumR1.review.reason, 'review_advisory');
+  assert.equal(make('HIGH', 'src/view.js').review.reason, 'review_findings');
+  const mediumR2 = make('MEDIUM', 'src/login.js');
+  assert.equal(mediumR2.tier, 'R2');
+  assert.equal(mediumR2.review.reason, 'review_findings');
+});
+
+test('a tier without an entry falls back to the repository threshold', () => {
+  const f = receiptMarker(fixture({ policy: policy => {
+    policy.blocking_severity = 'P1';
+    policy.blocking_severity_by_tier = { R2: 'P2' };
+  } }), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** src/view.js: confirm the range\n';
+  assert.equal(evaluate(f).review.reason, 'review_advisory');
 });
 
 test('a repository can stop blocking on review threads', () => {
