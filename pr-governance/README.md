@@ -91,9 +91,15 @@ A reviewer finding blocks only when it is at least as severe as
 the gate passes and the status says `advisory findings (P3)`.
 
 `blocking_severity_by_tier` overrides that threshold per tier; a tier without
-an entry keeps `blocking_severity`. The shipped policy sets R0 and R1 to `P1`
-and R2 to `P2`, so a medium finding on ordinary code is advisory while R2
-changes still block on it.
+an entry keeps `blocking_severity`. A policy without the field gets the
+organization default: R0 and R1 block only on `P1` and above (or the
+repository's own value when it is already more lenient), and R2 keeps
+`blocking_severity`. A medium finding on ordinary code is therefore advisory.
+
+The owner's `owner-approved` label on the evaluated head accepts findings
+milder than `P1` at any tier. This is the dispute path: the author answers a
+finding with evidence, and the owner decides. `P0`/`P1` findings still block,
+and `agent-approved` accepts nothing.
 
 Severity comes from `max_severity` or `findings[].severity` in the marker, or
 from the badges and headings a reviewer writes. A finding whose severity cannot

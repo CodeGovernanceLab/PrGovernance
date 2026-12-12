@@ -346,14 +346,53 @@ test('a marker that understates a severe body finding still blocks', () => {
   assert.equal(evaluate(f).review.reason, 'review_findings');
 });
 
-const withoutTierSeverity = () => fixture({ policy: policy => { delete policy.blocking_severity_by_tier; } });
+const withoutTierSeverity = (path = 'config/app.json') => fixture({ path,
+  policy: policy => { delete policy.blocking_severity_by_tier; } });
 
-test('without a tier override a medium or higher finding blocks', () => {
+test('without a tier override a medium or higher finding blocks on R2', () => {
   for (const label of ['MEDIUM', 'HIGH', 'CRITICAL']) {
     const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
-    f.snapshot.comments.at(-1).body += `\n- **[${label}]** src/view.js: drops the lock\n`;
+    f.snapshot.comments.at(-1).body += `\n- **[${label}]** config/app.json: drops the lock\n`;
     assert.equal(evaluate(f).review.reason, 'review_findings', label);
   }
+});
+
+test('without a tier override R0/R1 block only on P1 and above', () => {
+  const make = (label, blocking) => {
+    const f = receiptMarker(withoutTierSeverity('src/view.js'), { unresolved_findings: true });
+    if (blocking) f.policy.blocking_severity = blocking;
+    f.snapshot.comments.at(-1).body += `\n- **[${label}]** src/view.js: confirm the range\n`;
+    return evaluate(f);
+  };
+  assert.equal(make('MEDIUM').tier, 'R1');
+  assert.equal(make('MEDIUM').review.reason, 'review_advisory');
+  assert.equal(make('MEDIUM', 'P3').review.reason, 'review_advisory');
+  assert.equal(make('HIGH').review.reason, 'review_findings');
+  // A stricter-than-default repository keeps its own lower ceiling.
+  assert.equal(make('HIGH', 'P0').review.reason, 'review_advisory');
+});
+
+test('the owner label on the head accepts findings milder than P1', () => {
+  const make = (label, owner) => {
+    const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
+    f.snapshot.comments.at(-1).body += `\n- **[${label}]** config/app.json: disputed\n`;
+    if (owner) clearRecord(f, labelEvent(f));
+    return evaluate(f);
+  };
+  assert.equal(make('MEDIUM', false).allowed, false);
+  const accepted = make('MEDIUM', true);
+  assert.equal(accepted.review.reason, 'review_advisory');
+  assert.equal(accepted.allowed, true);
+  const high = make('HIGH', true);
+  assert.equal(high.review.reason, 'review_findings');
+  assert.equal(high.allowed, false);
+});
+
+test('an agent label does not accept findings', () => {
+  const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
+  f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** config/app.json: disputed\n';
+  clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  assert.equal(evaluate(f).review.reason, 'review_findings');
 });
 
 test('structured severity wins over the prose and an absent severity blocks', () => {
@@ -370,7 +409,7 @@ test('structured severity wins over the prose and an absent severity blocks', ()
 test('the policy threshold moves what blocks', () => {
   const make = () => {
     const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
-    f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** src/view.js: confirm the range\n';
+    f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** config/app.json: confirm the range\n';
     return f;
   };
   assert.equal(evaluate(make()).review.reason, 'review_findings');

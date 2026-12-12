@@ -36,6 +36,20 @@ const DEPENDABOT = 'dependabot[bot]';
 const SEVERITY_LEVELS = { P0: 0, CRITICAL: 0, P1: 1, HIGH: 1, P2: 2, MEDIUM: 2, P3: 3, LOW: 3 };
 const BLOCKING_LEVELS = ['P0', 'P1', 'P2', 'P3'];
 const DEFAULT_BLOCKING_SEVERITY = 'P2';
+// Without a per-tier policy, R0/R1 block only on P1 and above even when the
+// repository-wide threshold is stricter, so medium findings cannot park
+// ordinary changes in repeated fix rounds.
+const ORG_TIER_CEILING = { R0: 'P1', R1: 'P1' };
+// The owner's label on the evaluated head accepts findings milder than P1 at
+// any tier; P0/P1 findings still block.
+const OWNER_ACCEPTANCE_CEILING = 'P1';
+
+function effectiveBlockingSeverity(policy, tier, ownerApproved) {
+  const byTier = policy.blocking_severity_by_tier;
+  const base = byTier?.[tier] || policy.blocking_severity || DEFAULT_BLOCKING_SEVERITY;
+  const ceiling = ownerApproved ? OWNER_ACCEPTANCE_CEILING : byTier ? null : ORG_TIER_CEILING[tier];
+  return ceiling && SEVERITY_LEVELS[ceiling] < SEVERITY_LEVELS[base] ? ceiling : base;
+}
 const CLEARING_LABELS = ['owner-approved', 'agent-approved'];
 
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -898,10 +912,8 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const threads = unresolvedReviewerThreads(snapshot, policy);
   // Reviewer evidence is required at every tier except verified patch/minor
   // Dependabot updates that remain below R2 (covered by CI and Gitleaks).
-  // A tier entry overrides the repository-wide threshold, so low-risk changes
-  // can treat medium findings as advisory while R2 keeps blocking on them.
-  const tierSeverity = policy.blocking_severity_by_tier?.[risk.tier];
-  const reviewPolicy = tierSeverity ? { ...policy, blocking_severity: tierSeverity } : policy;
+  const reviewPolicy = { ...policy,
+    blocking_severity: effectiveBlockingSeverity(policy, risk.tier, labels.applied === 'owner') };
   let review = reviewerEvidence(snapshot, reviewPolicy, now);
   if (dependabot.detected
     && (dependabot.update_type === 'patch' || dependabot.update_type === 'minor')
@@ -1073,6 +1085,7 @@ function completeTemplate(body) {
 }
 
 module.exports = {
+  effectiveBlockingSeverity,
   SCHEMA, MODES, CLEARING_LABELS, MARKER_NAMES, REVIEW_TEXT, REVIEWER_CONFIG_CODE, REVIEWER_CONFIG_HINT,
   sha256Hex, canonical, digest, isSha,
   validatePolicy, reviewerChain, validateReviewer, reviewersFromEnv, reviewerFromEnv, resolveReviewerPolicy,
