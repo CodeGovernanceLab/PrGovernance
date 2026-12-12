@@ -622,6 +622,8 @@ class EvaluatePolicyTests(unittest.TestCase):
             *[[pair[0], dict(pair[1], body=pair[1]["body"].replace(before, after))]
               for before, after in [
                   ('"batch_count": 1', '"batch_count": 2'),
+                  ('"batch_count": 1', '"batch_count": 1, "skipped_assets": {}'),
+                  ('"batch_count": 1', '"batch_count": 1, "dismissed_findings": false'),
                   ('"fallback": false', '"fallback": true'),
                   ('"coverage": "complete"', '"coverage": "partial"'),
                   ('"unresolved_findings": false', '"unresolved_findings": true'),

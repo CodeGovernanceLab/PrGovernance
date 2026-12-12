@@ -75,7 +75,10 @@ a positive `batch_count` and a matching `batches` array.
 
 Each batch needs a nonempty model, complete coverage, and explicit false
 values for `fallback` and `unresolved_findings`. Dismissals and skipped
-assets cannot satisfy the check. Configure both producers and verify real
+assets cannot satisfy the check. Keep only these two bots in the trust list.
+A pending or invalid receipt from an additional trusted bot on this head
+can block the change even after two clean reviews.
+Configure both producers and verify real
 receipts before enabling enforcement. The review request workflow alone
 does not guarantee delivery from two bots.
 

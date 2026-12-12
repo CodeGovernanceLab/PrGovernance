@@ -1013,7 +1013,7 @@ def _complete_batches(body: str, *, required_provider: str | None = None) -> boo
     batches = _expect_list(review.get("batches"))
     if not count or count < 1 or not batches or len(batches) != count:
         return False
-    if any(review.get(k) for k in ("dismissed_by", "dismissed_findings", "skipped_assets")):
+    if review.get("dismissed_by") or any(review.get(k, []) != [] for k in ("dismissed_findings", "skipped_assets")):
         return False
     return (review.get("coverage") == "complete" and review.get("unresolved_findings") is False
             and all(map(_complete_batch, batches)))
