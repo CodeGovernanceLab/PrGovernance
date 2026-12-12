@@ -413,7 +413,10 @@ test('an agent label does not accept findings', () => {
   const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
   f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** config/app.json: disputed\n';
   clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' }, at: -10 }));
-  assert.equal(evaluate(f).review.reason, 'review_findings');
+  const result = evaluate(f);
+  assert.equal(result.review.reason, 'review_findings');
+  assert.equal(result.allowed, false);
+  assert.equal(result.statuses.find(s => s.context === 'ai-review').state, 'failure');
 });
 
 test('structured severity wins over the prose and an absent severity blocks', () => {

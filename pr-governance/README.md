@@ -102,9 +102,9 @@ to `P1` there.
 The owner's `owner-approved` label on the evaluated head, applied after a
 receipt was posted, accepts that receipt's findings milder than `P1` at any
 tier. A label that predates the receipt, or a receipt edited later, accepts
-nothing. This is the dispute path: the author answers a
-finding with evidence, and the owner decides. `P0`/`P1` findings still block,
-and `agent-approved` accepts nothing.
+nothing. This is the dispute path: the author answers a finding with
+evidence, and the owner decides. The owner cannot accept a finding the
+threshold still blocks at `P1` or above, and `agent-approved` accepts nothing.
 
 Severity comes from `max_severity` or `findings[].severity` in the marker, or
 from the badges and headings a reviewer writes. A finding whose severity cannot
