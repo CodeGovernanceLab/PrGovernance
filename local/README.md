@@ -181,13 +181,14 @@ trusted copy.
   current head, including verified T1 repins. The gate checks again at merge.
 - Set `reviewer_user_ids` in the trusted policy to a mapping from bot login to
   numeric GitHub user ID. Each login also needs an allowed provider.
-- To admit a dedicated second bot, set `verification_reviewer` to its pinned
-  login and include `opencode` in `ai_review_providers`. It must declare that
-  provider in the receipt and cannot override a built-in login. With
-  `codex_required` enabled, one valid Codex receipt remains mandatory.
-- The default Codex-only policy cannot meet quorum.
-  An owner must explicitly choose eligible providers and pin two capable
-  identities before rollout. An empty provider list blocks T1 and T2.
+- To admit a dedicated second bot, set `verification_reviewer` to an object
+  with its pinned `login` and `provider`. Include that provider in
+  `ai_review_providers`. The receipt must declare the configured provider.
+  The binding cannot override a built-in login or admit another bot.
+- The original reviewer restrictions still apply. A dedicated bot can supply
+  only one vote. If the policy mandates a particular reviewer, its own
+  complete receipt is still required. Verify both identities before rolling
+  out this gate.
 - Each bot must emit the full-batch receipt described in
   [review evidence](../pr-governance/README.md#risk-tiers).
   `max_evidence_age_hours` defaults to 168 and accepts integers from 1 to 720.

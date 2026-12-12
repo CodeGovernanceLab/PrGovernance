@@ -541,7 +541,7 @@ class EvaluatePolicyTests(unittest.TestCase):
             with mock.patch.object(gate, "paginate", return_value=comments):
                 return gate.ai_review_verdict(
                     "o/r", 7, self.HEAD, allowed_providers={active}, reviewer_ids=pins,
-                    verifier_login="example-verifier[bot]",
+                    verifier=gate._Verifier("example-verifier[bot]", "opencode"),
                 )[0]
 
         self.assertEqual(check([first, second], ids), "success")
@@ -559,7 +559,8 @@ class EvaluatePolicyTests(unittest.TestCase):
     def test_verifier_cannot_replace_required_codex_or_rebind_an_existing_bot(self):
         verifier = "example-verifier[bot]"
         pins = {**REVIEW_IDS, verifier: 703, "cgl-ai-reviewer[bot]": 704}
-        policy = {"verification_reviewer": verifier, "reviewer_user_ids": pins,
+        policy = {"verification_reviewer": {"login": verifier, "provider": "opencode"},
+                  "reviewer_user_ids": pins,
                   "ai_review_providers": ["opencode"], "codex_required": True}
         other, codex = review_pair(self.HEAD)
         other["body"] = other["body"].replace('"claude"', '"opencode"')
@@ -576,9 +577,42 @@ class EvaluatePolicyTests(unittest.TestCase):
         self.assertEqual(check([other, api]), "pending")
         policy["ai_review_providers"] = []
         self.assertEqual(check([other, codex]), "pending")
-        policy["verification_reviewer"] = "claude[bot]"
+        policy["verification_reviewer"]["login"] = "claude[bot]"
         with self.assertRaises(gate.Refusal):
             check([other, codex])
+
+    def test_second_reviewer_uses_only_its_pinned_provider(self):
+        login = "example-verifier[bot]"
+        other, required = review_pair(self.HEAD)
+        other["user"] = {"login": login, "id": 801, "type": "Bot"}
+        policy = {
+            "reviewer_user_ids": {**REVIEW_IDS, login: 801},
+            "verification_reviewer": {"login": login, "provider": "deepseek"},
+            "ai_review_providers": ["deepseek", "opencode"],
+            "codex_required": True,
+        }
+
+        def check(second):
+            with mock.patch.object(gate, "paginate", return_value=[required, second]):
+                return gate._review_verdict_for_policy(
+                    "o/r", 7, self.HEAD, gate.policy_review_providers(policy), None, policy
+                )[0]
+
+        def receipt(provider):
+            return dict(other, body=other["body"].replace('"claude"', json.dumps(provider)))
+
+        self.assertEqual(check(receipt("deepseek")), "success")
+        self.assertNotEqual(check(receipt("opencode")), "success")
+        # Allowing the second provider cannot admit another bot under the same provider.
+        unbound = dict(receipt("deepseek"), user={"login": "cgl-ai-reviewer[bot]", "id": 802, "type": "Bot"})
+        policy["reviewer_user_ids"]["cgl-ai-reviewer[bot]"] = 802
+        self.assertNotEqual(check(unbound), "success")
+        policy["verification_reviewer"]["provider"] = "untrusted"
+        with self.assertRaises(gate.Refusal):
+            check(receipt("untrusted"))
+        policy["verification_reviewer"] = {"login": login}
+        with self.assertRaises(gate.Refusal):
+            check(receipt("deepseek"))
 
     def test_incomplete_dual_review_evidence_blocks_t1_and_t2(self):
         pair = review_pair(self.HEAD)

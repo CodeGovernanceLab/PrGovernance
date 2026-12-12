@@ -887,6 +887,11 @@ def _judge_provider_receipt(
     return "success", f"{resolved_provider} reviewed this head with no unresolved findings", True, True, resolved_provider
 
 
+class _Verifier(NamedTuple):
+    login: str
+    provider: str
+
+
 class _ProviderReceipt(NamedTuple):
     head_rank: int
     parsed_ts: dt.datetime
@@ -940,17 +945,20 @@ def _evaluate_provider_comment(
     base_changed_at: dt.datetime | None,
     blocking_severity: str,
     reviewer_ids: dict[str, int] | None = None,
-    verifier_login: str | None = None,
+    verifier: _Verifier | None = None,
 ) -> tuple[str, _ProviderReceipt] | None:
     user = _dict_at(comment, "user")
     login = user.get("login", "")
     binding = REVIEWER_PROVIDERS.get(login)
-    if verifier_login and login == verifier_login and binding is None:
+    if verifier and login == verifier.login and binding is None:
         uid = _expect_int(user.get("id"))
         if (not uid or uid <= 0 or user.get("type") != "Bot" or reviewer_ids is None
                 or _expect_int(reviewer_ids.get(login)) != uid):
             return None
-        binding = ("opencode", (0,))
+        binding = (verifier.provider, (0,))
+        # The exception only applies to this pinned bot, never to other bots
+        # that happen to declare the same provider.
+        active = {verifier.provider}
     if not binding:
         return None
     allowed_login_providers = _normalize_login_providers(binding[0])
@@ -1012,7 +1020,7 @@ def _collect_latest_provider_receipts(
     *,
     blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
     reviewer_ids: dict[str, int] | None = None,
-    verifier_login: str | None = None,
+    verifier: _Verifier | None = None,
 ) -> dict[str, _ProviderReceipt]:
     # Track the latest receipt per allowed provider, preferring current-head or
     # unparseable receipts (`on_head is not False`) over delayed stale-commit
@@ -1020,7 +1028,7 @@ def _collect_latest_provider_receipts(
     latest_by_provider: dict[str, _ProviderReceipt] = {}
     for seq_idx, comment in enumerate(comments):
         evaluated = _evaluate_provider_comment(
-            comment, seq_idx, head, active, base_changed_at, blocking_severity, reviewer_ids, verifier_login
+            comment, seq_idx, head, active, base_changed_at, blocking_severity, reviewer_ids, verifier
         )
         if evaluated is None:
             continue
@@ -1032,7 +1040,7 @@ def _collect_latest_provider_receipts(
             # Never collapse two independent reviewers using the same provider.
             provider = f"{login}/{provider}"
             if candidate.state == "success":
-                required_provider = "opencode" if login == verifier_login else None
+                required_provider = verifier.provider if verifier and login == verifier.login else None
                 if (not uid or uid <= 0 or _expect_int(reviewer_ids.get(login)) != uid or user.get("type") != "Bot"
                         or not _complete_batches(comment["body"], required_provider=required_provider)):
                     candidate = candidate._replace(state="pending", note="Missing trusted full-batch review evidence")
@@ -1079,9 +1087,8 @@ def ai_review_verdict(
     base_changed_at: dt.datetime | None = None,
     blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
     reviewer_ids: dict[str, int] | None = None,
-    verifier_login: str | None = None,
+    verifier: _Verifier | None = None,
     max_age_hours: int = 168,
-    require_codex: bool = False,
 ) -> tuple[str, str]:
     active = ALL_REVIEW_PROVIDERS if allowed_providers is None else (set(allowed_providers) & ALL_REVIEW_PROVIDERS)
     if not active:
@@ -1094,7 +1101,7 @@ def ai_review_verdict(
         base_changed_at,
         blocking_severity=blocking_severity,
         reviewer_ids=reviewer_ids,
-        verifier_login=verifier_login,
+        verifier=verifier,
     )
     if not latest_by_provider:
         return "pending", "No AI review receipt on this pull request"
@@ -1106,11 +1113,8 @@ def ai_review_verdict(
         now = dt.datetime.now(dt.timezone.utc)
         if any(not now - dt.timedelta(hours=max_age_hours) <= v.parsed_ts <= now for v in passing):
             return "failure", "AI review expired or timestamp invalid"
-        if require_codex and not any(
-            key.endswith("/codex") and entry.on_head and entry.state == "success"
-            for key, entry in latest_by_provider.items()
-        ):
-            return "pending", "Required Codex review is missing on this head"
+        # Only one dedicated verifier is admitted. Quorum must therefore
+        # include a distinct reviewer from the original policy.
         if len({v.reviewer_id for v in passing}) < 2:
             return "pending", "Two independent AI reviewers must complete every batch on this head"
         return "success", "Two independent AI reviewers completed this head"
@@ -1651,19 +1655,21 @@ def _review_verdict_for_policy(
     max_age = _expect_int(policy.get("max_evidence_age_hours", 168))
     if not max_age or not 1 <= max_age <= 720:
         raise Refusal("Invalid max_evidence_age_hours in governance policy")
-    verifier = _expect_str(policy.get("verification_reviewer"), non_empty=True, strip=True)
-    require_codex = policy.get("codex_required", True) is True
-    if verifier:
-        if verifier in REVIEWER_PROVIDERS or not verifier.endswith("[bot]") or verifier not in reviewers:
+    verifier = None
+    if "verification_reviewer" in policy:
+        spec = _expect_dict(policy["verification_reviewer"]) or {}
+        login = _expect_str(spec.get("login"), non_empty=True, strip=True)
+        provider = _expect_str(spec.get("provider"), non_empty=True, strip=True)
+        if (not login or login in REVIEWER_PROVIDERS or not login.endswith("[bot]")
+                or login not in reviewers or provider not in ALL_REVIEW_PROVIDERS):
             raise Refusal("Invalid or unpinned verification_reviewer")
-        if require_codex and "opencode" in (_expect_list(policy.get("ai_review_providers")) or []):
-            providers = providers | {"opencode"}
+        if provider in (_expect_list(policy.get("ai_review_providers")) or []):
+            verifier = _Verifier(login, provider)
     return ai_review_verdict(
         repo,
         number,
         head,
-        verifier_login=verifier,
-        require_codex=require_codex,
+        verifier=verifier,
         allowed_providers=providers,
         base_changed_at=base_changed_at,
         blocking_severity=policy_blocking_severity(policy),
