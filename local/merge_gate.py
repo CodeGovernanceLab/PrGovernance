@@ -944,8 +944,13 @@ def _trusted_reviewer_id(user: dict[str, Any], ids: dict[str, int] | None) -> in
     return uid if _expect_int(ids.get(user.get("login", ""))) == uid else None
 
 
-def _is_verifier(user, ids, verifier) -> bool:
-    return bool(verifier and user.get("login") == verifier.login and _trusted_reviewer_id(user, ids))
+def _reviewer_binding(user, active, ids, verifier):
+    login = user.get("login", "")
+    binding = REVIEWER_PROVIDERS.get(login)
+    # Only the pinned verifier gets its dedicated provider.
+    if binding is None and verifier and login == verifier.login and _trusted_reviewer_id(user, ids):
+        return (verifier.provider, (0,)), {verifier.provider}
+    return binding, active
 
 
 def _evaluate_provider_comment(
@@ -959,13 +964,7 @@ def _evaluate_provider_comment(
     verifier: _Verifier | None = None,
 ) -> tuple[str, _ProviderReceipt] | None:
     user = _dict_at(comment, "user")
-    login = user.get("login", "")
-    binding = REVIEWER_PROVIDERS.get(login)
-    if binding is None and _is_verifier(user, reviewer_ids, verifier):
-        binding = (verifier.provider, (0,))
-        # The exception only applies to this pinned bot, never to other bots
-        # that happen to declare the same provider.
-        active = {verifier.provider}
+    binding, active = _reviewer_binding(user, active, reviewer_ids, verifier)
     if not binding:
         return None
     allowed_login_providers = _normalize_login_providers(binding[0])
