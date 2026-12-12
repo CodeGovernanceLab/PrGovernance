@@ -96,8 +96,10 @@ organization default: R0 and R1 block only on `P1` and above (or the
 repository's own value when it is already more lenient), and R2 keeps
 `blocking_severity`. A medium finding on ordinary code is therefore advisory.
 
-The owner's `owner-approved` label on the evaluated head accepts findings
-milder than `P1` at any tier. This is the dispute path: the author answers a
+The owner's `owner-approved` label on the evaluated head, applied after a
+receipt was posted, accepts that receipt's findings milder than `P1` at any
+tier. A label that predates the receipt, or a receipt edited later, accepts
+nothing. This is the dispute path: the author answers a
 finding with evidence, and the owner decides. `P0`/`P1` findings still block,
 and `agent-approved` accepts nothing.
 

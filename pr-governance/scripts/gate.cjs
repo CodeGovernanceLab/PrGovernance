@@ -40,15 +40,16 @@ const DEFAULT_BLOCKING_SEVERITY = 'P2';
 // repository-wide threshold is stricter, so medium findings cannot park
 // ordinary changes in repeated fix rounds.
 const ORG_TIER_CEILING = { R0: 'P1', R1: 'P1' };
-// The owner's label on the evaluated head accepts findings milder than P1 at
-// any tier; P0/P1 findings still block.
+// An owner label bound to the evaluated head and applied after a receipt was
+// posted accepts that receipt's findings milder than P1; P0/P1 still block.
 const OWNER_ACCEPTANCE_CEILING = 'P1';
 
-function effectiveBlockingSeverity(policy, tier, ownerApproved) {
+const lenientSeverity = (base, ceiling) => (ceiling && SEVERITY_LEVELS[ceiling] < SEVERITY_LEVELS[base] ? ceiling : base);
+
+function effectiveBlockingSeverity(policy, tier) {
   const byTier = policy.blocking_severity_by_tier;
   const base = byTier?.[tier] || policy.blocking_severity || DEFAULT_BLOCKING_SEVERITY;
-  const ceiling = ownerApproved ? OWNER_ACCEPTANCE_CEILING : byTier ? null : ORG_TIER_CEILING[tier];
-  return ceiling && SEVERITY_LEVELS[ceiling] < SEVERITY_LEVELS[base] ? ceiling : base;
+  return lenientSeverity(base, byTier ? null : ORG_TIER_CEILING[tier]);
 }
 const CLEARING_LABELS = ['owner-approved', 'agent-approved'];
 
@@ -674,7 +675,11 @@ function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy,
     const severity = [evidence.severity, severityFromBody(comment.body)]
       .filter(Number.isInteger)
       .reduce((worst, level) => (worst === null || level < worst ? level : worst), null);
-    const threshold = SEVERITY_LEVELS[policy.blocking_severity] ?? SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY];
+    // The owner can only accept findings they could have seen: the label must
+    // postdate this receipt, and an edited receipt needs a fresh label.
+    const ownerAccepted = Number.isFinite(policy.owner_accepted_at) && policy.owner_accepted_at > stamp;
+    const blocking = policy.blocking_severity || DEFAULT_BLOCKING_SEVERITY;
+    const threshold = SEVERITY_LEVELS[ownerAccepted ? lenientSeverity(blocking, OWNER_ACCEPTANCE_CEILING) : blocking];
     // Only findings above the policy threshold are advisory; an unreadable
     // severity stays blocking.
     if (severity !== null && severity > threshold) {
@@ -912,8 +917,10 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const threads = unresolvedReviewerThreads(snapshot, policy);
   // Reviewer evidence is required at every tier except verified patch/minor
   // Dependabot updates that remain below R2 (covered by CI and Gitleaks).
-  const reviewPolicy = { ...policy,
-    blocking_severity: effectiveBlockingSeverity(policy, risk.tier, labels.applied === 'owner') };
+  const ownerEventId = labels.applied === 'owner' ? labels.records['owner-approved'].event_id : null;
+  const ownerEvent = ownerEventId && snapshot.timeline.find(event => event.id === ownerEventId);
+  const reviewPolicy = { ...policy, blocking_severity: effectiveBlockingSeverity(policy, risk.tier),
+    owner_accepted_at: ownerEvent ? Date.parse(ownerEvent.created_at) : null };
   let review = reviewerEvidence(snapshot, reviewPolicy, now);
   if (dependabot.detected
     && (dependabot.update_type === 'patch' || dependabot.update_type === 'minor')

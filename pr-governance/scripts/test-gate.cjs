@@ -368,30 +368,40 @@ test('without a tier override R0/R1 block only on P1 and above', () => {
   assert.equal(make('MEDIUM').review.reason, 'review_advisory');
   assert.equal(make('MEDIUM', 'P3').review.reason, 'review_advisory');
   assert.equal(make('HIGH').review.reason, 'review_findings');
-  // A stricter-than-default repository keeps its own lower ceiling.
+  // A repository already more lenient than the default (only P0 blocks) keeps its value.
   assert.equal(make('HIGH', 'P0').review.reason, 'review_advisory');
+  const prose = receiptMarker(withoutTierSeverity('docs/prose/guide.md'), { unresolved_findings: true });
+  prose.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** docs/prose/guide.md: wording\n';
+  const r0 = evaluate(prose);
+  assert.equal(r0.tier, 'R0');
+  assert.equal(r0.review.reason, 'review_advisory');
 });
 
-test('the owner label on the head accepts findings milder than P1', () => {
-  const make = (label, owner) => {
+test('an owner label applied after the receipt accepts findings milder than P1', () => {
+  const make = (label, ownerAt) => {
     const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
     f.snapshot.comments.at(-1).body += `\n- **[${label}]** config/app.json: disputed\n`;
-    if (owner) clearRecord(f, labelEvent(f));
+    if (ownerAt !== undefined) clearRecord(f, labelEvent(f, { at: ownerAt }));
     return evaluate(f);
   };
-  assert.equal(make('MEDIUM', false).allowed, false);
-  const accepted = make('MEDIUM', true);
+  // The receipt fixture is posted 60 seconds before NOW.
+  assert.equal(make('MEDIUM').allowed, false);
+  const accepted = make('MEDIUM', -10);
   assert.equal(accepted.review.reason, 'review_advisory');
   assert.equal(accepted.allowed, true);
-  const high = make('HIGH', true);
+  const high = make('HIGH', -10);
   assert.equal(high.review.reason, 'review_findings');
   assert.equal(high.allowed, false);
+  // A label applied before the finding was posted does not accept it.
+  const early = make('MEDIUM', -300);
+  assert.equal(early.review.reason, 'review_findings');
+  assert.equal(early.allowed, false);
 });
 
 test('an agent label does not accept findings', () => {
   const f = receiptMarker(withoutTierSeverity(), { unresolved_findings: true });
   f.snapshot.comments.at(-1).body += '\n- **[MEDIUM]** config/app.json: disputed\n';
-  clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+  clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' }, at: -10 }));
   assert.equal(evaluate(f).review.reason, 'review_findings');
 });
 
