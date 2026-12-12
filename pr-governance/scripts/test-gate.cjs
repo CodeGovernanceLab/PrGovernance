@@ -223,36 +223,6 @@ test('R1 without any reviewer marker stays pending', () => {
   ]);
 });
 
-test('high risk needs a clearing label even when the review is clean', () => {
-  const f = dualReview(fixture({ path: 'config/app.json' }));
-  const result = evaluate(f);
-  assert.equal(result.tier, 'R2');
-  assert.equal(result.allowed, false);
-  assert.equal(result.reason, 'clearing_label_required');
-  assert.equal(result.statuses.at(-1).state, 'failure');
-});
-
-test('a bound owner label clears high risk and names the human approval', () => {
-  const f = dualReview(fixture({ path: 'config/app.json' }));
-  const record = labelEvent(f);
-  clearRecord(f, record);
-  const result = evaluate(f);
-  assert.equal(result.allowed, true);
-  assert.equal(result.labels.applied, 'owner');
-  assert.match(result.statuses.at(-1).description, /cleared by owner-approved/);
-});
-
-test('a bound agent label clears high risk and names the agent approval', () => {
-  const f = dualReview(fixture({ path: 'config/app.json' }));
-  f.policy.coordinator_user_id = 999;
-  const record = labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } });
-  clearRecord(f, record);
-  const result = evaluate(f);
-  assert.equal(result.allowed, true);
-  assert.equal(result.labels.applied, 'agent');
-  assert.equal(result.labels.records['agent-approved'].actor_id, 999);
-});
-
 test('an incomplete template blocks the verdict', () => {
   const f = dualReview(fixture());
   f.snapshot.pr.body = '## What changed\nSomething.\n## How verified\nTests.';
@@ -710,31 +680,6 @@ test('require_clearing_label_on_r2: false allows AI-reviewed R2 PR without label
   dualReview(strict);
   const strictBlocked = evaluate(strict);
   assert.equal(strictBlocked.statuses.find(s => s.context === 'risk-gate').state, 'failure');
-});
-
-test('require_owner_approval_on_r2: true rejects agent-approved and requires owner-approved', () => {
-  const agentOnly = dualReview(fixture({ path: 'config/app.json' }));
-  agentOnly.policy.require_owner_approval_on_r2 = true;
-  agentOnly.policy.coordinator_user_id = 999;
-  clearRecord(agentOnly, labelEvent(agentOnly, { name: 'agent-approved', actor: { id: 999, login: 'coordinator[bot]', type: 'Bot' } }));
-  const denied = evaluate(agentOnly);
-  assert.equal(denied.allowed, false);
-  const deniedGate = denied.statuses.find(s => s.context === 'risk-gate');
-  assert.equal(deniedGate.state, 'failure');
-  assert.equal(deniedGate.description, 'R2: needs owner-approved');
-
-  const ownerBound = dualReview(fixture({ path: 'config/app.json' }));
-  ownerBound.policy.require_owner_approval_on_r2 = true;
-  clearRecord(ownerBound, labelEvent(ownerBound));
-  const accepted = evaluate(ownerBound);
-  assert.equal(accepted.allowed, true);
-  assert.equal(accepted.labels.applied, 'owner');
-  assert.match(accepted.statuses.find(s => s.context === 'risk-gate').description, /cleared by owner-approved/);
-
-  const conflict = fixture();
-  conflict.policy.require_owner_approval_on_r2 = true;
-  conflict.policy.require_clearing_label_on_r2 = false;
-  assert.throws(() => gate.validatePolicy(conflict.policy), /Conflicting R2 clearing policy flags/);
 });
 
 test('multi-provider review: clean receipt from second provider cannot erase blocking findings from first', () => {

@@ -937,6 +937,17 @@ def _judge_comment_markers(
     )
 
 
+def _trusted_reviewer_id(user: dict[str, Any], ids: dict[str, int] | None) -> int | None:
+    uid = _expect_int(user.get("id"))
+    if ids is None or not uid or uid < 1 or user.get("type") != "Bot":
+        return None
+    return uid if _expect_int(ids.get(user.get("login", ""))) == uid else None
+
+
+def _is_verifier(user, ids, verifier) -> bool:
+    return bool(verifier and user.get("login") == verifier.login and _trusted_reviewer_id(user, ids))
+
+
 def _evaluate_provider_comment(
     comment: dict[str, Any],
     seq_idx: int,
@@ -950,11 +961,7 @@ def _evaluate_provider_comment(
     user = _dict_at(comment, "user")
     login = user.get("login", "")
     binding = REVIEWER_PROVIDERS.get(login)
-    if verifier and login == verifier.login and binding is None:
-        uid = _expect_int(user.get("id"))
-        if (not uid or uid <= 0 or user.get("type") != "Bot" or reviewer_ids is None
-                or _expect_int(reviewer_ids.get(login)) != uid):
-            return None
+    if binding is None and _is_verifier(user, reviewer_ids, verifier):
         binding = (verifier.provider, (0,))
         # The exception only applies to this pinned bot, never to other bots
         # that happen to declare the same provider.
@@ -990,6 +997,12 @@ def _evaluate_provider_comment(
     return resolved_provider or active_for_login[0], receipt
 
 
+def _complete_batch(batch: Any) -> bool:
+    return bool(isinstance(batch, dict) and _expect_str(batch.get("model"), non_empty=True, strip=True)
+                and batch.get("coverage") == "complete" and batch.get("fallback") is False
+                and batch.get("unresolved_findings") is False)
+
+
 def _complete_batches(body: str, *, required_provider: str | None = None) -> bool:
     markers = _extract_receipt_markers(body)
     if len(markers) != 1 or markers[0][0] != 0 or not markers[0][1]:
@@ -999,17 +1012,12 @@ def _complete_batches(body: str, *, required_provider: str | None = None) -> boo
         return False
     count = _expect_int(review.get("batch_count"))
     batches = _expect_list(review.get("batches"))
-    return bool(
-        review.get("coverage") == "complete" and review.get("unresolved_findings") is False
-        and not review.get("dismissed_by") and not review.get("dismissed_findings") and not review.get("skipped_assets")
-        and count and count > 0 and batches and len(batches) == count
-        and all(
-            isinstance(batch, dict) and _expect_str(batch.get("model"), non_empty=True, strip=True)
-            and batch.get("coverage") == "complete" and batch.get("fallback") is False
-            and batch.get("unresolved_findings") is False
-            for batch in batches
-        )
-    )
+    if not count or count < 1 or not batches or len(batches) != count:
+        return False
+    if any(review.get(k) for k in ("dismissed_by", "dismissed_findings", "skipped_assets")):
+        return False
+    return (review.get("coverage") == "complete" and review.get("unresolved_findings") is False
+            and all(map(_complete_batch, batches)))
 
 
 def _collect_latest_provider_receipts(
@@ -1036,13 +1044,12 @@ def _collect_latest_provider_receipts(
         if reviewer_ids is not None:
             user = _dict_at(comment, "user")
             login = user.get("login", "")
-            uid = _expect_int(user.get("id"))
+            uid = _trusted_reviewer_id(user, reviewer_ids)
             # Never collapse two independent reviewers using the same provider.
             provider = f"{login}/{provider}"
             if candidate.state == "success":
                 required_provider = verifier.provider if verifier and login == verifier.login else None
-                if (not uid or uid <= 0 or _expect_int(reviewer_ids.get(login)) != uid or user.get("type") != "Bot"
-                        or not _complete_batches(comment["body"], required_provider=required_provider)):
+                if not uid or not _complete_batches(comment["body"], required_provider=required_provider):
                     candidate = candidate._replace(state="pending", note="Missing trusted full-batch review evidence")
                 else:
                     candidate = candidate._replace(reviewer_id=uid)
@@ -1976,6 +1983,25 @@ def evaluate(repo: str, number: int, policy_file: str | None = None) -> tuple[di
     return verdict, reasons
 
 
+def _recheck_review(repo, verdict, policy, base_changed_at) -> None:
+    providers = policy_review_providers(policy)
+    if not providers:
+        raise Refusal("AI review policy changed since the verdict; re-run the gate")
+    expected_providers = verdict.get("review_providers")
+    if expected_providers is not None and sorted(providers) != sorted(expected_providers):
+        raise Refusal("AI review providers changed since the verdict; re-run the gate")
+    state, note = _review_verdict_for_policy(
+        repo,
+        verdict["pr"],
+        verdict["head_sha"],
+        providers,
+        base_changed_at,
+        policy=policy,
+    )
+    if state != "success":
+        raise Refusal(f"AI review is no longer valid: {note}; re-run the gate")
+
+
 def _revalidate_with_policy(
     repo: str, verdict: dict[str, Any], policy_file: str | None = None
 ) -> dict[str, Any]:
@@ -2023,22 +2049,7 @@ def _revalidate_with_policy(
         if live != verdict.get("label"):
             raise Refusal("Clearing label changed since the verdict; re-run the gate")
     if needs_review:
-        providers = policy_review_providers(policy)
-        if not providers:
-            raise Refusal("AI review policy changed since the verdict; re-run the gate")
-        expected_providers = verdict.get("review_providers")
-        if expected_providers is not None and sorted(providers) != sorted(expected_providers):
-            raise Refusal("AI review providers changed since the verdict; re-run the gate")
-        state, note = _review_verdict_for_policy(
-            repo,
-            verdict["pr"],
-            verdict["head_sha"],
-            providers,
-            base_changed_at,
-            policy=policy,
-        )
-        if state != "success":
-            raise Refusal(f"AI review is no longer valid: {note}; re-run the gate")
+        _recheck_review(repo, verdict, policy, base_changed_at)
     if policy.get("require_checks", True) and verdict.get("required_checks"):
         required = verdict["required_checks"]
         missing, unsettled, pending, failing = check_results(
