@@ -90,6 +90,11 @@ A reviewer finding blocks only when it is at least as severe as
 `blocking_severity` (default `P2`). Milder findings are published as advisory:
 the gate passes and the status says `advisory findings (P3)`.
 
+`blocking_severity_by_tier` overrides that threshold per tier; a tier without
+an entry keeps `blocking_severity`. The shipped policy sets R0 and R1 to `P1`
+and R2 to `P2`, so a medium finding on ordinary code is advisory while R2
+changes still block on it.
+
 Severity comes from `max_severity` or `findings[].severity` in the marker, or
 from the badges and headings a reviewer writes. A finding whose severity cannot
 be read still blocks.

@@ -11,7 +11,7 @@ const MODES = ['enforce', 'local', 'report-only'];
 const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
 const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewer', 'reviewers', 'review_routing',
-  'max_r1_diff_lines', 'blocking_severity', 'block_unresolved_threads',
+  'max_r1_diff_lines', 'blocking_severity', 'blocking_severity_by_tier', 'block_unresolved_threads',
   'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'];
 // A policy file may leave the reviewer identity to protected configuration, so
 // a missing reviewer names every accepted source instead of surfacing as a
@@ -256,6 +256,12 @@ function validatePolicy(policy) {
     && policy.max_evidence_age_hours <= 720, 'Invalid max_evidence_age_hours');
   if (policy.blocking_severity !== undefined) {
     assert(BLOCKING_LEVELS.includes(policy.blocking_severity), 'Invalid blocking_severity');
+  }
+  if (policy.blocking_severity_by_tier !== undefined) {
+    const byTier = policy.blocking_severity_by_tier;
+    assert(byTier && typeof byTier === 'object' && !Array.isArray(byTier)
+      && Object.entries(byTier).every(([tier, level]) => ['R0', 'R1', 'R2'].includes(tier)
+        && BLOCKING_LEVELS.includes(level)), 'Invalid blocking_severity_by_tier');
   }
   if (policy.block_unresolved_threads !== undefined) {
     assert(typeof policy.block_unresolved_threads === 'boolean', 'Invalid block_unresolved_threads');
@@ -892,7 +898,11 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const threads = unresolvedReviewerThreads(snapshot, policy);
   // Reviewer evidence is required at every tier except verified patch/minor
   // Dependabot updates that remain below R2 (covered by CI and Gitleaks).
-  let review = reviewerEvidence(snapshot, policy, now);
+  // A tier entry overrides the repository-wide threshold, so low-risk changes
+  // can treat medium findings as advisory while R2 keeps blocking on them.
+  const tierSeverity = policy.blocking_severity_by_tier?.[risk.tier];
+  const reviewPolicy = tierSeverity ? { ...policy, blocking_severity: tierSeverity } : policy;
+  let review = reviewerEvidence(snapshot, reviewPolicy, now);
   if (dependabot.detected
     && (dependabot.update_type === 'patch' || dependabot.update_type === 'minor')
     && risk.tier !== 'R2'

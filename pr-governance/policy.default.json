@@ -19,5 +19,10 @@
     "policy.default.json"
   ],
   "dependabot_template_exemption": true,
-  "max_evidence_age_hours": 168
+  "max_evidence_age_hours": 168,
+  "blocking_severity_by_tier": {
+    "R0": "P1",
+    "R1": "P1",
+    "R2": "P2"
+  }
 }
