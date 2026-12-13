@@ -1036,7 +1036,9 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
 
 // --------------------------------------------------------------- base drift ---
 
-const BASE_REVIEW_DEPENDENCY_RE = /^(?:\.github\/governance\/|governance\/(?:policy\.json|merge_gate\.py)|(?:docs\/|\.github\/)?CODEOWNERS$|AGENTS\.md$|CLAUDE\.md$|policy\.(?:schema|default)\.json$|\.github\/pull_request_template\.md$|\.github\/PULL_REQUEST_TEMPLATE\/)/i;
+// Only changes to executable private gate code invalidate unrelated open PRs;
+// policy.json and prose/doc updates are evaluated live from policyCommit.
+const BASE_REVIEW_DEPENDENCY_RE = /^governance\/merge_gate\.py$/i;
 const BASE_BUILD_MANIFEST_RE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|Podfile(?:\.lock)?|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|libs\.versions\.toml|pom\.xml|tsconfig(?:\.[A-Za-z0-9_.-]+)?\.json)$/i;
 const BASE_NON_CODE_PATH_RE = /^(?:\.github\/workflows\/|docs\/)|(?:\.(?:md|txt|rst))$/i;
 
@@ -1051,11 +1053,6 @@ function normalizedPaths(files) {
   return out;
 }
 
-function parentDir(filePath) {
-  const idx = filePath.lastIndexOf('/');
-  return idx > 0 ? filePath.slice(0, idx) : '';
-}
-
 function matchesPrefixEntry(filePath, prefix) {
   const clean = String(prefix || '').trim().replace(/^\.\//, '');
   if (!clean) return false;
@@ -1063,8 +1060,9 @@ function matchesPrefixEntry(filePath, prefix) {
 }
 
 // Fail-closed check: returns true when commits added on base since pr.base.sha
-// overlap the PR's files, its code directories/build manifests, or review/gate
-// policy files. Unrelated workflow/docs/other-module base commits return false.
+// overlap the PR's exact files, build manifests, explicit shared_module_paths,
+// or executable gate code. Sibling files in the same directory and policy/docs
+// updates return false to prevent cascading redundant reviews.
 function isBaseDriftRelevant({ baseCompare, prFiles, policy } = {}) {
   if (!baseCompare || typeof baseCompare !== 'object') return true;
   if (String(baseCompare.status || '').trim().toLowerCase() !== 'ahead') return true;
@@ -1083,12 +1081,9 @@ function isBaseDriftRelevant({ baseCompare, prFiles, policy } = {}) {
 
   const prCodePaths = prPaths.filter(p => !BASE_NON_CODE_PATH_RE.test(p));
   if (prCodePaths.length > 0) {
-    const prDirs = new Set(prCodePaths.map(parentDir).filter(Boolean));
     const sharedPrefixes = Array.isArray(policy?.shared_module_paths) ? policy.shared_module_paths : [];
     for (const p of basePaths) {
       if (BASE_BUILD_MANIFEST_RE.test(p)) return true;
-      const dir = parentDir(p);
-      if (dir && prDirs.has(dir)) return true;
       if (sharedPrefixes.some(prefix => matchesPrefixEntry(p, prefix))) return true;
     }
   }
