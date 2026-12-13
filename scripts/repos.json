@@ -1,7 +1,7 @@
 {
   "repositories": [
     "CodeGovernanceLab/AgentOps",
-    "CodeGovernanceLab/AiPrReviewer",
+    "CodeGovernanceLab/AgentOpsBroker",
     "CodeGovernanceLab/AiTaskService",
     "CodeGovernanceLab/CloudDeployKit",
     "CodeGovernanceLab/PrGovernance",

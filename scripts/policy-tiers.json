@@ -21,7 +21,9 @@
   },
   "repositories": {
     "CodeGovernanceLab/AgentOps": "strict",
+    "CodeGovernanceLab/AgentOpsBroker": "strict",
     "CodeGovernanceLab/AiTaskService": "standard",
+    "CodeGovernanceLab/CloudDeployKit": "strict",
     "CodeGovernanceLab/PrGovernance": "strict",
     "GdeiAssistant/.github": "standard",
     "GdeiAssistant/GdeiAssistant": "standard",
