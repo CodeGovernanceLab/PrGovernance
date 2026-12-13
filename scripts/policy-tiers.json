@@ -21,7 +21,6 @@
   },
   "repositories": {
     "CodeGovernanceLab/AgentOps": "strict",
-    "CodeGovernanceLab/AiPrReviewer": "strict",
     "CodeGovernanceLab/AiTaskService": "standard",
     "CodeGovernanceLab/PrGovernance": "strict",
     "GdeiAssistant/.github": "standard",
@@ -43,9 +42,7 @@
     "QuantStrategyLab/HkEquityStrategies": "strict",
     "QuantStrategyLab/IBKRGatewayManager": "strict",
     "QuantStrategyLab/InteractiveBrokersPlatform": "strict",
-    "QuantStrategyLab/InvestmentResearchAssistant": "standard",
     "QuantStrategyLab/LongBridgePlatform": "strict",
-    "QuantStrategyLab/PoliticalEventTrackingResearch": "standard",
     "QuantStrategyLab/QuantAIService": "standard",
     "QuantStrategyLab/QuantAdvisorResearch": "standard",
     "QuantStrategyLab/QuantInternalOps": "strict",
