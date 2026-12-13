@@ -21,7 +21,7 @@ Public repositories consume the canonical GitHub Action to publish `pr-template`
 request head SHA.
 
 Private repositories without protected branches run `local/` Git hooks and
-`merge_gate.py` locally with identical receipt, commit, and secret rules.
+`merge_gate.py` locally under their own policy.
 
 ## Consuming the canonical action
 
@@ -46,8 +46,9 @@ python3 PrGovernance/local/governance.py install --root <repository> \
 ## Boundaries
 
 The action never checks out pull request code, pushes commits, modifies labels,
-or merges pull requests. Screenshots and prose claims are not evidence; a
-signed-off reviewer receipt bound to the current head SHA is required.
+or merges pull requests. AI review is advisory by default. Set `"ai_review": "required"`
+to enforce the current-head receipt rules. Screenshots and prose claims never
+count as receipts.
 
 See [pr-governance/README.md](pr-governance/README.md) for risk tiers and
 [local/README.md](local/README.md) for local hook enforcement.

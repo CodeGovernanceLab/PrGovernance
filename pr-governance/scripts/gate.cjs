@@ -10,7 +10,7 @@ const SCHEMA = 'pr-governance/v3';
 const MODES = ['enforce', 'local', 'report-only'];
 const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
-const POLICY_OPTIONAL_FIELDS = ['owner', 'reviewer', 'reviewers', 'review_routing',
+const POLICY_OPTIONAL_FIELDS = ['ai_review', 'owner', 'reviewer', 'reviewers', 'review_routing',
   'max_r1_diff_lines', 'blocking_severity', 'blocking_severity_by_tier', 'block_unresolved_threads',
   'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'];
 // A policy file may leave the reviewer identity to protected configuration, so
@@ -269,6 +269,9 @@ function validatePolicy(policy) {
   assert(typeof policy.dependabot_template_exemption === 'boolean', 'Invalid dependabot_template_exemption');
   assert(typeof policy.max_evidence_age_hours === 'number' && policy.max_evidence_age_hours >= 1
     && policy.max_evidence_age_hours <= 720, 'Invalid max_evidence_age_hours');
+  if (policy.ai_review !== undefined) {
+    assert(['advisory', 'required'].includes(policy.ai_review), 'Invalid ai_review');
+  }
   if (policy.blocking_severity !== undefined) {
     assert(BLOCKING_LEVELS.includes(policy.blocking_severity), 'Invalid blocking_severity');
   }
@@ -465,7 +468,7 @@ function classify(files, expected, policy, options = {}) {
     }
     // A verified Dependabot update confined to a manifest the repository lists in
     // its own Dependabot policy is routine maintenance, not a hand-edited
-    // manifest: an AI review still gates it, but no clearing label is required.
+    // manifest: no clearing label is required.
     if (fileTier === 'R2' && managed.includes(file.filename) && file.status === 'modified'
       && !file.previous_filename) {
       fileTier = 'R1';
@@ -579,7 +582,7 @@ const REVIEW_TEXT = {
 // Severity may arrive as a field the reviewer sets, or only as the badge and
 // heading a reviewer writes. The scan is deliberately narrow: a miss keeps the
 // finding blocking, so a phrasing change can never silently downgrade it.
-function severityFromBody(body) {
+function severityFromBody(body, advisory = false) {
   let worst = null;
   const take = name => {
     const level = SEVERITY_LEVELS[String(name).toUpperCase()];
@@ -588,6 +591,9 @@ function severityFromBody(body) {
   for (const match of String(body).matchAll(/\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*/gi)) take(match[1]);
   for (const match of String(body).matchAll(/· \*\*(Critical|High|Medium|Low)\*\*/g)) take(match[1]);
   for (const match of String(body).matchAll(/badge\/(P[0-3])-/g)) take(match[1]);
+  if (advisory) {
+    for (const match of String(body).matchAll(/\*\*\[(P[0-3])\]\*\*/g)) take(match[1]);
+  }
   return worst;
 }
 
@@ -669,12 +675,21 @@ function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy,
   const limit = policy.max_evidence_age_hours * 3600;
   if (!Number.isFinite(stamp)) return { ...bound, state: 'failure', reason: 'review_malformed' };
   if (now - Math.floor(stamp / 1000) > limit) return { ...bound, state: 'failure', reason: 'review_expired' };
+  if (policy.ai_review !== 'required') {
+    const marker = found[0].name === 'codex-review-state:v1' ? parsed.code_review : parsed.review;
+    const listed = Array.isArray(marker.findings) ? marker.findings.length : 0;
+    bound.count = !evidence.unresolved ? 0 : Number.isSafeInteger(marker.unresolved_findings)
+      ? marker.unresolved_findings : listed || comment.body.match(/^- \*\*\[[A-Z0-9]+\]\*\*/gm)?.length || 1;
+  }
   if (evidence.unresolved === true) {
     // Both the marker and the prose can carry a level, and a marker that names a
     // mild maximum while the body reports a severe finding must stay blocking.
-    const severity = [evidence.severity, severityFromBody(comment.body)]
+    const severity = [evidence.severity, severityFromBody(comment.body, policy.ai_review !== 'required')]
       .filter(Number.isInteger)
       .reduce((worst, level) => (worst === null || level < worst ? level : worst), null);
+    if (policy.ai_review !== 'required') {
+      return { ...bound, state: 'success', reason: 'review_advisory', severity };
+    }
     // The owner can only accept findings they could have seen: the label must
     // postdate this receipt, and an edited receipt needs a fresh label.
     const ownerAccepted = Number.isFinite(policy.owner_accepted_at) && policy.owner_accepted_at > stamp;
@@ -720,6 +735,14 @@ function reviewerEvidence(snapshot, policy, now) {
   // targeted this head yet, fall back to the newest overall verdict (stale).
   const onHead = latestByReviewer.filter(item => item.commit_sha === snapshot.pr.head.sha || item.reason === 'review_malformed');
   if (!onHead.length) return latestByReviewer[0];
+  if (policy.ai_review !== 'required') {
+    const usable = onHead.filter(item => item.state === 'success');
+    if (usable.length) {
+      const worst = usable.filter(item => item.unresolved)
+        .sort((a, b) => (a.severity ?? 99) - (b.severity ?? 99))[0];
+      return { ...(worst || usable[0]), count: usable.reduce((sum, item) => sum + item.count, 0) };
+    }
+  }
   // Substantive failures (blocking findings, partial coverage, malformed or
   // unknown findings) always win over another provider's clean receipt so a
   // second reviewer can never erase a reported problem.
@@ -915,28 +938,27 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const template = templateVerdict(snapshot, policy, dependabot);
   const labels = labelEvidence(snapshot, policy);
   const threads = unresolvedReviewerThreads(snapshot, policy);
-  // Reviewer evidence is required at every tier except verified patch/minor
-  // Dependabot updates that remain below R2 (covered by CI and Gitleaks).
+  const required = policy.ai_review === 'required';
   const ownerEventId = labels.applied === 'owner' ? labels.records['owner-approved']?.event_id : null;
   const ownerEvent = ownerEventId && snapshot.timeline.find(event => event.id === ownerEventId);
   const reviewPolicy = { ...policy, blocking_severity: effectiveBlockingSeverity(policy, risk.tier),
     owner_accepted_at: ownerEvent ? Date.parse(ownerEvent.created_at) : null };
   let review = reviewerEvidence(snapshot, reviewPolicy, now);
-  if (dependabot.detected
+  // Keep missing evidence visible to nudge. Only the merge verdict passes it.
+  if (!required && review.state !== 'success') {
+    review = { ...review, state: 'success', reason: 'review_no_receipt' };
+  }
+  if (required && dependabot.detected
     && (dependabot.update_type === 'patch' || dependabot.update_type === 'minor')
     && risk.tier !== 'R2'
     && review.state !== 'failure') {
     review = { ...review, state: 'success', reason: 'review_dependabot_exempt' };
   }
-  // Thread state comes from GitHub, the marker from the provider. The stricter
-  // reading wins, and a resolved-or-missing thread never proves a clean review.
-  // A thread is a place to reply, not a verdict: by default a repository still
-  // blocks on it, but a repository that records findings in the receipt can stop
-  // one stale thread from parking every later change.
-  if (threads.length && policy.block_unresolved_threads !== false && review.state !== 'failure') {
+  const blockThreads = required && policy.block_unresolved_threads !== false;
+  if (threads.length && blockThreads && review.state !== 'failure') {
     review = { ...review, state: 'failure', reason: 'review_threads' };
   }
-  const blocking = policy.block_unresolved_threads === false ? [] : threads.map(id => `thread:${id}`);
+  const blocking = blockThreads ? threads.map(id => `thread:${id}`) : [];
   if (review.reason === 'review_findings') blocking.push('marker:unresolved_findings');
   const hasScopedOwnerPaths = Array.isArray(policy.owner_approval_paths);
   const needsOwnerOnly = risk.tier === 'R2'
@@ -966,8 +988,12 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     : reason === 'clearing_label_required' && risk.volumeEscalated
       ? 'diff volume exceeded; needs owner-approved or agent-approved'
       : (GATE_TEXT[reason] || REVIEW_TEXT[reason] || reason);
-  const advisory = review.reason === 'review_advisory'
-    ? `advisory findings (${Object.keys(SEVERITY_LEVELS).find(key => SEVERITY_LEVELS[key] === review.severity)})`
+  const level = review.severity == null ? 'unknown' : `P${review.severity}`;
+  const description = required ? REVIEW_TEXT[review.reason]
+    : review.reason === 'review_no_receipt' ? 'no receipt (advisory)'
+      : review.count ? `${review.count} finding(s), highest ${level} (advisory)` : '0 findings (advisory)';
+  const advisory = !required ? description : review.reason === 'review_advisory'
+    ? `advisory findings (${level})`
     : null;
   const verified = [cleared, advisory].filter(Boolean).join('; ') || 'review verified';
   const gateDescription = gateState === 'success'
@@ -980,6 +1006,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     mode: policy.mode,
     review: { format: review.format, comment_id: review.comment_id, commit_sha: review.commit_sha,
       coverage: review.coverage, unresolved: review.unresolved, severity: review.severity,
+      ...(required ? {} : { count: review.count ?? null }),
       state: review.state, reason: review.reason },
     threads: (snapshot.threads || []).map(stableThread),
     labels: { applied: labels.applied, records: labels.records },
@@ -994,7 +1021,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     tier: risk.tier,
     rules: risk.rules,
     binding: expected,
-    review: { ...review, description: REVIEW_TEXT[review.reason] },
+    review: { ...review, description },
     template,
     labels,
     dependabot,
@@ -1004,7 +1031,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     evidence_sha256: evidenceSha,
     statuses: [
       { context: 'pr-template', state: template.state, description: template.description },
-      { context: 'ai-review', state: review.state, description: REVIEW_TEXT[review.reason] },
+      { context: 'ai-review', state: review.state, description },
       { context: 'risk-gate', state: gateState, description: gateDescription },
     ],
   };

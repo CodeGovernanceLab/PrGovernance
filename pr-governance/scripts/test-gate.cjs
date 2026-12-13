@@ -28,6 +28,7 @@ test('digest is stable under key order and exposes no undefined leaves', () => {
 test('the shipped default policy validates once a reviewer is configured', () => {
   const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'policy.default.json'), 'utf8'));
   assert.equal(shipped.version, 'pr-governance/v3');
+  assert.equal(shipped.ai_review, 'advisory');
   assert.equal(shipped.mode, 'enforce');
   assert.equal(shipped.reviewer, undefined);
   assert.equal(shipped.reviewers, undefined);
@@ -58,7 +59,7 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
   const declared = Object.keys(schema.properties).sort();
   const validated = ['version', 'mode', 'r0_paths', 'r2_paths',
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
-  assert.deepEqual(declared, [...validated, 'owner', 'reviewer', 'reviewers', 'review_routing',
+  assert.deepEqual(declared, [...validated, 'ai_review', 'owner', 'reviewer', 'reviewers', 'review_routing',
     'max_r1_diff_lines', 'blocking_severity', 'blocking_severity_by_tier', 'block_unresolved_threads',
     'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
@@ -69,6 +70,7 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
 
 for (const [name, mutate] of [
   ['wrong schema version', policy => { policy.version = 'pr-governance/v2'; }],
+  ['unknown AI review mode', policy => { policy.ai_review = 'disabled'; }],
   ['unknown mode', policy => { policy.mode = 'advisory'; }],
   ['missing reviewer login', policy => { delete policy.reviewer.login; }],
   ['extra reviewer field', policy => { policy.reviewer.app_slug = 'synthetic'; }],
@@ -1174,4 +1176,58 @@ test('isBaseDriftRelevant ignores unrelated workflow/doc/other-module base commi
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: { status: 'diverged', files: [{ filename: 'README.md' }] }, prFiles }), true);
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: { status: 'ahead', files: [] }, prFiles }), true);
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: null, prFiles }), true);
+});
+
+test('omitted ai_review passes missing or unusable evidence without suppressing nudges', () => {
+  for (const f of [fixture(), receiptMarker(fixture(), {}, { updated: -720000 }),
+    receiptMarker(fixture(), { commit_sha: BASE }), receiptMarker(fixture(), { status: 'running' }),
+    receiptMarker(fixture(), { coverage: 'partial' }), rawComment(fixture(), '<!-- ai-review-receipt:v1 ? -->')]) {
+    delete f.policy.ai_review;
+    assert.notEqual(gate.reviewerEvidence(f.snapshot, f.policy, NOW).state, 'success');
+    const result = evaluate(f);
+    assert.equal(result.allowed, true);
+    assert.deepEqual(result.statuses[1], { context: 'ai-review', state: 'success', description: 'no receipt (advisory)' });
+  }
+});
+
+test('advisory aggregates current findings and ignores unresolved reviewer threads', () => {
+  const f = thread(receiptMarker(fixture(), { unresolved_findings: true, findings: [{ severity: 'P3' }, { severity: 'P0' }] }));
+  f.policy.ai_review = 'advisory';
+  const other = { ...f.policy.reviewer, user_id: 303, app_id: 3, login: 'other[bot]' };
+  f.policy.reviewers = [f.policy.reviewer, other];
+  rawComment(f, `<!-- ai-review-receipt:v1 ${JSON.stringify({ review: {
+    commit_sha: HEAD, coverage: 'complete', unresolved_findings: 3, max_severity: 'P2',
+  } })} -->`, { user: { login: other.login, id: other.user_id } });
+  const result = evaluate(f);
+  assert.equal(result.allowed, true);
+  assert.deepEqual(result.blocking_findings, []);
+  assert.match(result.statuses[1].description, /5 finding.*P0.*advisory/);
+});
+
+for (const mode of ['advisory', 'required']) {
+  test(`${mode} preserves R2 owner binding and template checks`, () => {
+    const f = fixture({ path: '.github/workflows/ci.yml' });
+    f.policy.ai_review = mode;
+    f.policy.require_owner_approval_on_r2 = true;
+    clearRecord(f, labelEvent(f, { name: 'agent-approved', actor: { id: 999, login: 'agent' } }));
+    assert.equal(evaluate(f).allowed, false);
+    clearRecord(f, labelEvent(f));
+    assert.equal(evaluate(f).allowed, mode === 'advisory');
+    receiptMarker(f, {}, { updated: -720000 });
+    assert.equal(evaluate(f).allowed, mode === 'advisory');
+    receiptMarker(f, { unresolved_findings: 1, max_severity: 'P0' });
+    assert.equal(evaluate(f).allowed, mode === 'advisory');
+    f.snapshot.pr.body = '';
+    assert.equal(evaluate(f).allowed, false);
+  });
+}
+
+test('advisory counts markdown findings when the marker only flags them', () => {
+  const f = receiptMarker(fixture(), { unresolved_findings: true });
+  f.policy.ai_review = 'advisory';
+  f.snapshot.comments[0].body += '- **[LOW]** nit\n- **[P0]** urgent';
+  assert.match(evaluate(f).review.description, /2 finding.*P0/);
+  const clean = receiptMarker(fixture());
+  clean.policy.ai_review = 'advisory';
+  assert.equal(evaluate(clean).review.description, '0 findings (advisory)');
 });

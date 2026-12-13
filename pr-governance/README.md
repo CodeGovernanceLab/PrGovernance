@@ -16,13 +16,11 @@ A pull request may merge when all of these hold:
 
 - `pr-template` — the body fills the AI assistance, what changed and how
   verified sections.
-- `ai-review` — the newest receipt from a configured reviewer bot names the
-  current head, reports a completed review, has no unresolved finding, and the
-  head contains the current base head. Supported markers:
-  `ai-review-receipt:v1`, `codex-review-receipt:v1`, `codex-review-state:v1`.
-- `risk-gate` — the resolved risk tier allows the path. Low risk passes on the
-  reviewer receipt. High risk also needs one clearing label that was recorded
-  on this exact head.
+- `ai-review` reports feedback from configured reviewers. The default
+  `ai_review` policy is `advisory`. Set it to `required` to keep v3.6.0 behavior.
+  Supported markers include `ai-review-receipt:v1`, `codex-review-receipt:v1`
+  and `codex-review-state:v1`.
+- `risk-gate` checks path risk and clearing labels bound to the current head.
 - `Gitleaks` — no credential in the commits the pull request adds.
 - Repository-specific checks (`test`, `Documentation check`, `Repository
   hygiene`, `Commit message convention`, …) stay in each repository.
@@ -63,9 +61,9 @@ the rules are new; make it blocking once the warnings are clean.
 
 | Tier | Typical paths | Requirement |
 | --- | --- | --- |
-| R0 | prose, docs | template and reviewer receipt |
-| R1 | ordinary source | template and reviewer receipt |
-| R2 | auth, secrets, deploy, runtime, strategy, config, manifests | one clearing label bound to the head |
+| R0 | prose, docs | template |
+| R1 | ordinary source | template |
+| R2 | auth, secrets, deploy, runtime, strategy, config, manifests | template and head-bound clearance per policy |
 
 The tiers come from the engine's path rules plus the repository's `r2_paths`.
 `r0_paths` can only lower a path that has no sensitive token.
@@ -81,10 +79,33 @@ judged on every evaluation, so a workflow that gains a secret loses the exemptio
 
 A repin of `CodeGovernanceLab/PrGovernance` itself is R1 in any workflow: the gate cannot
 be upgraded through a label the gated version refuses to grant. Everything else
-a dependency bot touches keeps its normal tier, and both exemptions still need
-the reviewer receipt.
+a dependency bot touches keeps its normal tier.
 
-## Findings
+## AI review
+
+With `ai_review` omitted or set to `advisory`, review requests continue. The
+`ai-review` status succeeds even with P0 findings or open reviewer threads.
+It reports `no receipt (advisory)` until a trusted reviewer supplies a complete,
+current, unexpired receipt.
+
+For each reviewer the newest marker counts. The status sums unresolved findings and shows the highest known severity across
+usable receipts. A positive flag without a count or list counts as one.
+
+Human threads remain outside this evaluator. GitHub conversation resolution
+rules still apply.
+
+Template, base freshness, CI, secret scanning and path classification still
+apply in both modes. R2 normally needs a clearing label. With
+`require_owner_approval_on_r2` enabled, only `owner-approved` clears the
+applicable paths, including mandatory redlines. Existing path scopes and
+clearing exemptions still apply.
+
+### Required review
+
+Set `"ai_review": "required"` in the default branch policy to enforce a
+current, complete receipt at every tier. Verified non-R2 patch/minor
+Dependabot updates retain their existing exemption. The following severity
+and thread rules apply only in this mode.
 
 A reviewer finding blocks only when it is at least as severe as
 `blocking_severity` (default `P2`). Milder findings are published as advisory:
