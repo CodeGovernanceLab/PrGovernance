@@ -374,7 +374,7 @@ def evaluate_org_installations(
     *,
     readonly_actions_apps: frozenset[str] = _READONLY_ACTIONS_APPS,
     allowed_all_repo_write_slugs: frozenset[str] = frozenset(
-        {"agentops-builder", "agentops-coordinator", "agentops-ci"}
+        {"agentops-builder", "agentops-coordinator", "agentops-ci", "chatgpt-codex-connector"}
     ),
 ) -> list[RepoFinding]:
     """Audit organization GitHub App installations for least-privilege drift."""
