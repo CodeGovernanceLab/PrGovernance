@@ -1,6 +1,7 @@
 'use strict';
 
 const gate = require('./gate.cjs');
+const { collectCarriedOwnerApproval } = require('./carry_forward.cjs');
 
 // GitHub reports the status author without the bot suffix used in comment
 // payloads, so every identity comparison normalises it.
@@ -280,19 +281,14 @@ async function collect(github, context, number, policyCommit) {
     readThreads(github, repo, number),
     readDependabotPolicy(github, repo, policyCommit),
   ]);
+  const completedFiles = await completePatches(github, repo, pr, files);
   const effectiveDependabotPolicy = await withUnprivilegedWorkflows(github, repo, pr, files, dependabotPolicy);
+  const carriedOwnerApproval = await collectCarriedOwnerApproval(
+    github, repo, pr, completedFiles, commits, timeline, statuses, gate);
   return {
-    repository: `${repo.owner}/${repo.repo}`,
-    policyCommit,
-    pr,
-    files: await completePatches(github, repo, pr, files),
-    commits,
-    comments,
-    timeline,
-    statuses,
-    threads,
-    dependabotPolicy: effectiveDependabotPolicy,
-    complete: true,
+    repository: `${repo.owner}/${repo.repo}`, policyCommit, pr, files: completedFiles,
+    commits, comments, timeline, statuses, threads, dependabotPolicy: effectiveDependabotPolicy,
+    ...(carriedOwnerApproval ? { carriedOwnerApproval } : {}), complete: true,
   };
 }
 
@@ -330,6 +326,7 @@ function snapshotVersion(snapshot) {
     clearing: (snapshot.statuses || []).filter(status => status.context === 'clearing-label')
       .map(status => ({ context: status.context, state: status.state, description: status.description }))
       .sort((left, right) => (left.description < right.description ? -1 : 1)),
+    carried_owner_approval: snapshot.carriedOwnerApproval || null,
     dependabot_policy: snapshot.dependabotPolicy,
   });
 }

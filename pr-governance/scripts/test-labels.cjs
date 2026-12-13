@@ -276,3 +276,67 @@ test('a label event without an actor cannot be recorded', async () => {
   assert.equal(await runner.recordLabel({ github: m.github, context: recordContext(), core: m.core }), null);
   assert.deepEqual(m.statuses, []);
 });
+
+test('owner-approved carries forward across a verified clean base merge with identical file fingerprint', () => {
+  const f = highRisk();
+  const approvedSha = '1'.repeat(40);
+  const baseParentSha = '2'.repeat(40);
+  const record = labelEvent(f, { id: 5000, name: 'owner-approved' });
+  const expected = `owner-approved for PR ${f.snapshot.pr.number} at event ${record.id} on this head`;
+  const fp = gate.filesFingerprint(f.snapshot.files);
+  f.snapshot.carriedOwnerApproval = {
+    event_id: record.id,
+    approved_sha: approvedSha,
+    base_ancestor: true,
+    approved_files_fingerprint: fp,
+    head_commit: {
+      sha: f.snapshot.pr.head.sha,
+      parents: [approvedSha, baseParentSha],
+      verified: true,
+      committer_login: 'web-flow',
+    },
+    approved_statuses: [{ context: 'clearing-label', state: 'success', description: expected }],
+  };
+  const ok = evaluate(f);
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.labels.applied, 'owner');
+  assert.equal(ok.labels.records['owner-approved'].carried_from, approvedSha);
+
+  // Changed file blob fails closed.
+  f.snapshot.carriedOwnerApproval.approved_files_fingerprint = '0'.repeat(64);
+  assert.equal(evaluate(f).labels.applied, null);
+  f.snapshot.carriedOwnerApproval.approved_files_fingerprint = fp;
+
+  // Unverified commit or non-web-flow/non-bot committer fails closed.
+  f.snapshot.carriedOwnerApproval.head_commit.verified = false;
+  assert.equal(evaluate(f).labels.applied, null);
+  f.snapshot.carriedOwnerApproval.head_commit.verified = true;
+  f.snapshot.carriedOwnerApproval.head_commit.committer_login = 'developer';
+  assert.equal(evaluate(f).labels.applied, null);
+  f.snapshot.carriedOwnerApproval.head_commit.committer_login = 'web-flow';
+
+  // Force-push after approval fails closed.
+  f.snapshot.timeline.push({ id: 5001, event: 'head_ref_force_pushed' });
+  assert.equal(evaluate(f).labels.applied, null);
+
+  // Successive clean base merges preserve approval across a verified merge chain.
+  const f2 = highRisk();
+  const rec2 = labelEvent(f2, { id: 5100, name: 'owner-approved' });
+  const exp2 = `owner-approved for PR ${f2.snapshot.pr.number} at event ${rec2.id} on this head`;
+  const firstMergeSha = '3'.repeat(40);
+  const base2Sha = '4'.repeat(40);
+  f2.snapshot.carriedOwnerApproval = {
+    event_id: rec2.id,
+    approved_sha: approvedSha,
+    base_ancestor: true,
+    approved_files_fingerprint: gate.filesFingerprint(f2.snapshot.files),
+    merge_chain: [
+      { sha: f2.snapshot.pr.head.sha, parents: [firstMergeSha, base2Sha], verified: true, committer_login: 'web-flow', base_ancestor: true },
+      { sha: firstMergeSha, parents: [approvedSha, baseParentSha], verified: true, committer_login: 'web-flow', base_ancestor: true },
+    ],
+    approved_statuses: [{ context: 'clearing-label', state: 'success', description: exp2 }],
+  };
+  assert.equal(evaluate(f2).labels.applied, 'owner');
+  f2.snapshot.carriedOwnerApproval.merge_chain[1].verified = false;
+  assert.equal(evaluate(f2).labels.applied, null);
+});

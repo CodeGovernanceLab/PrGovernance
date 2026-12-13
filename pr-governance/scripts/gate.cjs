@@ -1,10 +1,7 @@
 'use strict';
 
-// pr-governance/v3 evaluator.
-//
-// Pure functions only: no I/O, no timers and no Node built-ins. This file is
-// embedded verbatim into the generated reusable workflow, so it has to run in
-// any JavaScript host with nothing but the language itself.
+const carryForward = require('./carry_forward.cjs');
+// pr-governance/v3 evaluator. Pure functions only: no I/O, no timers and no Node built-ins.
 
 const SCHEMA = 'pr-governance/v3';
 const MODES = ['enforce', 'local', 'report-only'];
@@ -880,6 +877,8 @@ function dependabotEvidence(snapshot, policy) {
     template_exempt: result.template_exempt };
 }
 
+const filesFingerprint = files => carryForward.filesFingerprint(files, { isSha, digest });
+
 function labelEvidence(snapshot, policy) {
   const events = (snapshot.timeline || []).filter(event => event.event === 'labeled' || event.event === 'unlabeled');
   const present = new Set((snapshot.pr.labels || []).map(label => label.name));
@@ -887,20 +886,18 @@ function labelEvidence(snapshot, policy) {
   for (const name of CLEARING_LABELS) {
     const latest = events.filter(event => event.label?.name === name)
       .sort((left, right) => right.id - left.id)[0];
-    if (!latest || latest.event !== 'labeled') continue;
-    if (!present.has(name)) continue;
-    // The owner label claims a human confirmation; only the configured owner id
-    // can carry that claim. Any actor may claim agent-approved, and the actor is
-    // recorded in the digest because the label API already requires write access.
+    if (!latest || latest.event !== 'labeled' || !present.has(name)) continue;
     if (name === 'owner-approved' && latest.actor?.id !== policy.owner?.user_id) continue;
     if (!Number.isSafeInteger(latest.id) || latest.id < 1 || !Number.isSafeInteger(latest.actor?.id)) continue;
     const expected = `${name} for PR ${snapshot.pr.number} at event ${latest.id} on this head`;
     const bound = (snapshot.statuses || []).some(status => status.context === 'clearing-label'
       && status.state === 'success' && status.description === expected);
-    if (!bound) continue;
-    records[name] = { event_id: latest.id, actor_id: latest.actor.id, actor_login: latest.actor.login ?? null };
+    const carried = !bound && name === 'owner-approved'
+      && carryForward.ownerApprovalCarriedForward(snapshot, latest, expected, { isSha, digest });
+    if (!bound && !carried) continue;
+    records[name] = { event_id: latest.id, actor_id: latest.actor.id, actor_login: latest.actor.login ?? null,
+      ...(carried ? { carried_from: snapshot.carriedOwnerApproval.approved_sha } : {}) };
   }
-  // A human confirmation outranks an agent's when both are bound to this head.
   const applied = records['owner-approved'] ? 'owner' : records['agent-approved'] ? 'agent' : null;
   return { applied, records, present: [...present].filter(name => CLEARING_LABELS.includes(name)).sort() };
 }
@@ -1125,6 +1122,6 @@ module.exports = {
   validatePolicy, reviewerChain, validateReviewer, reviewersFromEnv, reviewerFromEnv, resolveReviewerPolicy,
   pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
-  reviewerEvidence, dependabotEvidence, labelEvidence, templateVerdict, evaluate,
+  reviewerEvidence, dependabotEvidence, labelEvidence, filesFingerprint, templateVerdict, evaluate,
   isBaseDriftRelevant, unprivilegedWorkflow,
 };
