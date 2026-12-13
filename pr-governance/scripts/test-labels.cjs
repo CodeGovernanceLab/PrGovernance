@@ -318,4 +318,25 @@ test('owner-approved carries forward across a verified clean base merge with ide
   // Force-push after approval fails closed.
   f.snapshot.timeline.push({ id: 5001, event: 'head_ref_force_pushed' });
   assert.equal(evaluate(f).labels.applied, null);
+
+  // Successive clean base merges preserve approval across a verified merge chain.
+  const f2 = highRisk();
+  const rec2 = labelEvent(f2, { id: 5100, name: 'owner-approved' });
+  const exp2 = `owner-approved for PR ${f2.snapshot.pr.number} at event ${rec2.id} on this head`;
+  const firstMergeSha = '3'.repeat(40);
+  const base2Sha = '4'.repeat(40);
+  f2.snapshot.carriedOwnerApproval = {
+    event_id: rec2.id,
+    approved_sha: approvedSha,
+    base_ancestor: true,
+    approved_files_fingerprint: gate.filesFingerprint(f2.snapshot.files),
+    merge_chain: [
+      { sha: f2.snapshot.pr.head.sha, parents: [firstMergeSha, base2Sha], verified: true, committer_login: 'web-flow', base_ancestor: true },
+      { sha: firstMergeSha, parents: [approvedSha, baseParentSha], verified: true, committer_login: 'web-flow', base_ancestor: true },
+    ],
+    approved_statuses: [{ context: 'clearing-label', state: 'success', description: exp2 }],
+  };
+  assert.equal(evaluate(f2).labels.applied, 'owner');
+  f2.snapshot.carriedOwnerApproval.merge_chain[1].verified = false;
+  assert.equal(evaluate(f2).labels.applied, null);
 });
