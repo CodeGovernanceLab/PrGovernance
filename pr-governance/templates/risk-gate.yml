@@ -34,7 +34,6 @@ permissions:
   pull-requests: read
   issues: read
   statuses: write
-  actions: write
 
 jobs:
   # The labeled payload is the only authenticated record of which head a
@@ -78,7 +77,6 @@ jobs:
       pull-requests: read
       issues: read
       statuses: write
-      actions: write
     # Job-level, so an irrelevant comment skips the job without cancelling an
     # evaluation already running. Label evidence no longer rides on this run.
     concurrency:
