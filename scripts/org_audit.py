@@ -364,18 +364,68 @@ def run_local_tool_audit(
     return results
 
 
+_HIGH_WRITE_APP_PERMS = frozenset({"actions", "contents", "workflows", "secrets", "organization_secrets"})
+_READONLY_ACTIONS_APPS = frozenset({"agentops-builder", "agentops-coordinator"})
+
+
+def evaluate_org_installations(
+    org: str,
+    installations: list[dict],
+    *,
+    readonly_actions_apps: frozenset[str] = _READONLY_ACTIONS_APPS,
+    allowed_all_repo_write_slugs: frozenset[str] = frozenset(
+        {"agentops-builder", "agentops-coordinator", "agentops-ci"}
+    ),
+) -> list[RepoFinding]:
+    """Audit organization GitHub App installations for least-privilege drift."""
+    findings: list[RepoFinding] = []
+    for inst in installations:
+        if inst.get("suspended_at"):
+            continue
+        slug = str(inst.get("app_slug") or "")
+        perms = inst.get("permissions") or {}
+        if not slug or not isinstance(perms, dict):
+            continue
+        issues: list[str] = []
+        if slug in readonly_actions_apps and perms.get("actions") == "write":
+            issues.append(f"app '{slug}' must keep actions: read (found actions: write)")
+        if inst.get("repository_selection") == "all" and slug not in allowed_all_repo_write_slugs:
+            risky = sorted(k for k in _HIGH_WRITE_APP_PERMS if perms.get(k) == "write")
+            if risky:
+                issues.append(
+                    f"app '{slug}' has all-repo write permissions ({', '.join(risky)})"
+                )
+        if issues:
+            findings.append(RepoFinding(repo=f"{org}/app:{slug}", issues=tuple(issues)))
+    return findings
+
+
+def audit_org_installations(
+    org: str,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> list[RepoFinding]:
+    """Fetch organization GitHub App installations and evaluate permission drift."""
+    rc, payload = _gh_json_status(["api", f"orgs/{org}/installations?per_page=100"], runner)
+    if rc != 0 or not isinstance(payload, dict):
+        return []
+    return evaluate_org_installations(org, list(payload.get("installations") or []))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Weekly centralized governance drift audit.")
     parser.add_argument("--owners", nargs="+", default=["CodeGovernanceLab", "Pigbibi", "GdeiAssistant", "QuantStrategyLab"])
     parser.add_argument("--canonical-sha", required=True)
     parser.add_argument("--private-dir", type=Path, default=None, help="Optional directory of local private repo checkouts")
     parser.add_argument("--run-tools", action="store_true", help="Run installed local static tools (jscpd/vulture/knip) on --private-dir repos")
+    parser.add_argument("--audit-apps", action="store_true", help="Audit organization GitHub App installations for least-privilege drift")
     parser.add_argument("--fail-on-findings", action="store_true", help="Exit non-zero when any governance drift finding is detected")
     args = parser.parse_args(argv)
 
     all_findings: list[RepoFinding] = []
     for owner in args.owners:
         all_findings.extend(audit_namespace(owner, args.canonical_sha))
+        if args.audit_apps:
+            all_findings.extend(audit_org_installations(owner))
     if args.private_dir is not None:
         all_findings.extend(audit_private_dir(args.private_dir))
         if args.run_tools and args.private_dir.is_dir():

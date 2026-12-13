@@ -285,6 +285,44 @@ class InitRepoAndAuditTests(unittest.TestCase):
             self.assertEqual(org_audit.main(["--owners", "o", "--canonical-sha", sha]), 0)
             self.assertEqual(org_audit.main(["--owners", "o", "--canonical-sha", sha, "--fail-on-findings"]), 1)
 
+    def test_evaluate_org_installations_flags_builder_actions_write_and_broad_third_party(self):
+        from scripts import org_audit
+
+        findings = org_audit.evaluate_org_installations(
+            "ExampleOrg",
+            [
+                {
+                    "app_slug": "agentops-builder",
+                    "repository_selection": "all",
+                    "suspended_at": None,
+                    "permissions": {"actions": "write", "contents": "write", "workflows": "write"},
+                },
+                {
+                    "app_slug": "agentops-coordinator",
+                    "repository_selection": "all",
+                    "suspended_at": None,
+                    "permissions": {"actions": "read", "contents": "write"},
+                },
+                {
+                    "app_slug": "third-party-connector",
+                    "repository_selection": "all",
+                    "suspended_at": None,
+                    "permissions": {"contents": "write", "workflows": "write"},
+                },
+                {
+                    "app_slug": "scoped-helper",
+                    "repository_selection": "selected",
+                    "suspended_at": None,
+                    "permissions": {"contents": "write"},
+                },
+            ],
+        )
+        by_repo = {f.repo: f.issues for f in findings}
+        self.assertIn("ExampleOrg/app:agentops-builder", by_repo)
+        self.assertIn("ExampleOrg/app:third-party-connector", by_repo)
+        self.assertNotIn("ExampleOrg/app:agentops-coordinator", by_repo)
+        self.assertNotIn("ExampleOrg/app:scoped-helper", by_repo)
+
 
 if __name__ == "__main__":
     unittest.main()
