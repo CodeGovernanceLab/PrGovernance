@@ -40,3 +40,12 @@ test('findConflictingGovernancePr defers when an open retire-* PR exists', async
   ], target);
   assert.equal(found?.number, 12);
 });
+
+test('parseExtraRepos collects repeatable --repo targets for private or ad-hoc sync', async () => {
+  const { parseExtraRepos } = await load();
+  assert.deepEqual(
+    parseExtraRepos(['--sha', 'a'.repeat(40), '--repo', 'OrgA/PrivateOne', '--dry-run', '--repo', 'OrgB/PrivateTwo']),
+    ['OrgA/PrivateOne', 'OrgB/PrivateTwo'],
+  );
+  assert.deepEqual(parseExtraRepos(['--sha', 'a'.repeat(40)]), []);
+});

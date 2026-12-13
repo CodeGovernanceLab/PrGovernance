@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Move every repository that consumes this action onto one revision.
 //
-//   node scripts/sync-pins.mjs --sha <40-hex> [--dry-run] [--org <login>]
+//   node scripts/sync-pins.mjs --sha <40-hex> [--dry-run] [--org <login>] [--repo <owner/repo>]...
 //
 // The list lives in scripts/repos.json so the blast radius is reviewable. Each
 // repository gets one branch and one pull request; nothing is force-pushed, a
@@ -26,6 +26,17 @@ export function pinnedRefs(content) {
 
 export function replacementRefs(content, sha) {
   return pinnedRefs(content).filter(ref => ref !== sha);
+}
+
+export function parseExtraRepos(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--repo' && argv[i + 1]) {
+      out.push(argv[i + 1].trim());
+      i += 1;
+    }
+  }
+  return out.filter(Boolean);
 }
 
 export function findConflictingGovernancePr(openPulls, targetBranch) {
@@ -139,7 +150,11 @@ function main(argv) {
     return 2;
   }
 
-  const repositories = JSON.parse(readFileSync(join(HERE, 'repos.json'), 'utf8')).repositories
+  const extraRepos = parseExtraRepos(argv);
+  const baseRepos = extraRepos.length
+    ? extraRepos
+    : JSON.parse(readFileSync(join(HERE, 'repos.json'), 'utf8')).repositories;
+  const repositories = [...new Set(baseRepos)]
     .filter(entry => !onlyOrg || entry.startsWith(`${onlyOrg}/`));
 
   let opened = 0;
