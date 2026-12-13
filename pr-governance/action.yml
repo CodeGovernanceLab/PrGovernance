@@ -2,8 +2,28 @@ name: PR governance
 description: Evaluate pull request governance evidence, request an AI review, or scan for secrets.
 inputs:
   mode:
-    description: "gate, nudge or scan"
+    description: "gate, nudge, scan or ratchet"
     required: true
+  max-lines:
+    description: "Maximum lines for new code files and ratchet ceiling in ratchet mode"
+    required: false
+    default: "600"
+  max-complexity:
+    description: "Maximum McCabe complexity for new Python functions in ratchet mode"
+    required: false
+    default: "15"
+  max-function-lines:
+    description: "Maximum lines for new Python functions in ratchet mode (0 disables)"
+    required: false
+    default: "80"
+  report-only:
+    description: "Warn instead of failing on structural ratchet violations"
+    required: false
+    default: "false"
+  remediation-hint:
+    description: "Optional repository-specific remediation guidance for ratchet mode"
+    required: false
+    default: ""
   full-history:
     description: "Scan every fetched branch and its complete history"
     required: false
@@ -95,3 +115,37 @@ runs:
         path: ${{ runner.temp }}/secret-summary.json
         if-no-files-found: error
         retention-days: 3
+
+    - name: Run structural ratchets (file size, complexity, function length, test integrity)
+      if: inputs.mode == 'ratchet'
+      shell: bash
+      env:
+        GOVERNANCE_ACTION_PATH: ${{ github.action_path }}
+        MAX_LINES: ${{ inputs.max-lines }}
+        MAX_COMPLEXITY: ${{ inputs.max-complexity }}
+        MAX_FUNCTION_LINES: ${{ inputs.max-function-lines }}
+        REPORT_ONLY: ${{ inputs.report-only }}
+        REMEDIATION_HINT: ${{ inputs.remediation-hint }}
+      run: |
+        set -euo pipefail
+        base="$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH")"
+        head="$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH")"
+        if [[ -z "$base" || -z "$head" ]]; then
+          echo "ratchet: skipped (not a pull_request event)"
+          exit 0
+        fi
+        common_flags=()
+        if [[ "$REPORT_ONLY" == "true" ]]; then
+          common_flags+=(--report-only)
+        fi
+        if [[ -n "$REMEDIATION_HINT" ]]; then
+          common_flags+=(--hint "$REMEDIATION_HINT")
+        fi
+        python3 "$GOVERNANCE_ACTION_PATH/scripts/file_size_ratchet.py" \
+          --repo "$GITHUB_WORKSPACE" --base-ref "$base" --head-ref "$head" \
+          --max-lines "$MAX_LINES" "${common_flags[@]}"
+        python3 "$GOVERNANCE_ACTION_PATH/scripts/complexity_ratchet.py" \
+          --repo "$GITHUB_WORKSPACE" --base-ref "$base" --head-ref "$head" \
+          --max-complexity "$MAX_COMPLEXITY" --max-function-lines "$MAX_FUNCTION_LINES" "${common_flags[@]}"
+        python3 "$GOVERNANCE_ACTION_PATH/scripts/test_integrity_ratchet.py" \
+          --repo "$GITHUB_WORKSPACE" --base-ref "$base" --head-ref "$head"

@@ -5,7 +5,9 @@ from pathlib import Path
 
 from complexity_ratchet import (
     evaluate_complexity_ratchet,
+    evaluate_function_length_ratchet,
     extract_function_complexities,
+    extract_function_metrics,
     main as complexity_main,
 )
 
@@ -141,9 +143,52 @@ def route(cmd):
                 1,
             )
             self.assertEqual(
+                complexity_main(["--repo", str(repo), "--base-ref", base_sha, "--head-ref", head_sha, "--max-complexity", "3", "--report-only"]),
+                0,
+            )
+            self.assertEqual(
                 complexity_main(["--repo", str(repo), "--base-ref", base_sha, "--head-ref", head_sha, "--max-complexity", "5"]),
                 0,
             )
+
+    def test_evaluate_function_length_ratchet_rules(self):
+        source = "def short_fn():\n    return 1\n\ndef four_line():\n    a = 1\n    b = 2\n    return a + b\n"
+        metrics = extract_function_metrics(source)
+        self.assertEqual(metrics["short_fn"], (1, 2))
+        self.assertEqual(metrics["four_line"], (1, 4))
+
+        self.assertEqual(
+            evaluate_function_length_ratchet(entries=[("src/app.py", "ok", None, 80)], max_function_lines=80),
+            [],
+        )
+        new_long = evaluate_function_length_ratchet(
+            entries=[("src/app.py", "huge", None, 120)],
+            max_function_lines=80,
+            remediation_hint="Move stages into src/stages/.",
+        )
+        self.assertEqual(len(new_long), 1)
+        self.assertIn("NEW FUNCTION TOO LONG", new_long[0])
+        self.assertIn("Move stages into src/stages/.", new_long[0])
+
+        crossed = evaluate_function_length_ratchet(entries=[("src/app.py", "grew", 70, 95)], max_function_lines=80)
+        self.assertEqual(len(crossed), 1)
+        self.assertIn("CROSSED FUNCTION LENGTH LIMIT", crossed[0])
+
+        ratchet_fail = evaluate_function_length_ratchet(entries=[("src/app.py", "legacy", 200, 210)], max_function_lines=80)
+        self.assertEqual(len(ratchet_fail), 1)
+        self.assertIn("FUNCTION LENGTH RATCHET VIOLATION", ratchet_fail[0])
+
+        self.assertEqual(
+            evaluate_function_length_ratchet(
+                entries=[("src/app.py", "legacy", 200, 195), ("src/app.py", "same", 200, 200)],
+                max_function_lines=80,
+            ),
+            [],
+        )
+        self.assertEqual(
+            evaluate_function_length_ratchet(entries=[("src/app.py", "huge", None, 999)], max_function_lines=0),
+            [],
+        )
 
 
 if __name__ == "__main__":

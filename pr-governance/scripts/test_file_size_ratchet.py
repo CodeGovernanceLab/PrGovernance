@@ -36,6 +36,17 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assertTrue(is_ignored_path("cloudflare/vendor/ai-task-service/src/api.mjs"))
         self.assertTrue(is_ignored_path("README.md"))
         self.assertFalse(is_ignored_path("worker/src/index.js"))
+        self.assertFalse(is_ignored_path("frontend/src/views/Home.vue"))
+        self.assertFalse(is_ignored_path("bin/agentops-autoland"))
+
+    def test_custom_remediation_hint_is_appended(self):
+        violations = evaluate_ratchet(
+            entries=[("A", "scanner/big.py", None, 700)],
+            max_lines=600,
+            remediation_hint="Split into scanner/providers/<site>.py.",
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertIn("Split into scanner/providers/<site>.py.", violations[0])
 
 
 if __name__ == "__main__":
