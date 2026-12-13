@@ -276,3 +276,46 @@ test('a label event without an actor cannot be recorded', async () => {
   assert.equal(await runner.recordLabel({ github: m.github, context: recordContext(), core: m.core }), null);
   assert.deepEqual(m.statuses, []);
 });
+
+test('owner-approved carries forward across a verified clean base merge with identical file fingerprint', () => {
+  const f = highRisk();
+  const approvedSha = '1'.repeat(40);
+  const baseParentSha = '2'.repeat(40);
+  const record = labelEvent(f, { id: 5000, name: 'owner-approved' });
+  const expected = `owner-approved for PR ${f.snapshot.pr.number} at event ${record.id} on this head`;
+  const fp = gate.filesFingerprint(f.snapshot.files);
+  f.snapshot.carriedOwnerApproval = {
+    event_id: record.id,
+    approved_sha: approvedSha,
+    base_ancestor: true,
+    approved_files_fingerprint: fp,
+    head_commit: {
+      sha: f.snapshot.pr.head.sha,
+      parents: [approvedSha, baseParentSha],
+      verified: true,
+      committer_login: 'web-flow',
+    },
+    approved_statuses: [{ context: 'clearing-label', state: 'success', description: expected }],
+  };
+  const ok = evaluate(f);
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.labels.applied, 'owner');
+  assert.equal(ok.labels.records['owner-approved'].carried_from, approvedSha);
+
+  // Changed file blob fails closed.
+  f.snapshot.carriedOwnerApproval.approved_files_fingerprint = '0'.repeat(64);
+  assert.equal(evaluate(f).labels.applied, null);
+  f.snapshot.carriedOwnerApproval.approved_files_fingerprint = fp;
+
+  // Unverified commit or non-web-flow/non-bot committer fails closed.
+  f.snapshot.carriedOwnerApproval.head_commit.verified = false;
+  assert.equal(evaluate(f).labels.applied, null);
+  f.snapshot.carriedOwnerApproval.head_commit.verified = true;
+  f.snapshot.carriedOwnerApproval.head_commit.committer_login = 'developer';
+  assert.equal(evaluate(f).labels.applied, null);
+  f.snapshot.carriedOwnerApproval.head_commit.committer_login = 'web-flow';
+
+  // Force-push after approval fails closed.
+  f.snapshot.timeline.push({ id: 5001, event: 'head_ref_force_pushed' });
+  assert.equal(evaluate(f).labels.applied, null);
+});
