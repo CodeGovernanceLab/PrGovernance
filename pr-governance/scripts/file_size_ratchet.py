@@ -8,8 +8,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_CODE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".go", ".rs", ".java", ".kt", ".swift"}
+DEFAULT_CODE_EXTS = {
+    ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue",
+    ".sh", ".go", ".rs", ".java", ".kt", ".swift",
+}
 IGNORED_DIR_PARTS = {"node_modules", "vendor", "dist", "build", ".venv", "venv", "__pycache__", ".git", "test-results"}
+DEFAULT_REMEDIATION_HINT = (
+    "Extract cohesive helpers, adapters, or view sections into focused sibling modules "
+    "and keep only thin orchestration or compatibility forwarding in the entry file."
+)
 
 
 def is_ignored_path(rel_path: str, code_exts: set[str] = DEFAULT_CODE_EXTS) -> bool:
@@ -19,6 +26,8 @@ def is_ignored_path(rel_path: str, code_exts: set[str] = DEFAULT_CODE_EXTS) -> b
     name = p.name.lower()
     if ".generated." in name or name.endswith(".min.js") or name.endswith(".d.ts"):
         return True
+    if not p.suffix and len(p.parts) >= 2 and p.parts[0] == "bin":
+        return False
     return p.suffix.lower() not in code_exts
 
 
@@ -62,8 +71,10 @@ def evaluate_ratchet(
     *,
     entries: list[tuple[str, str, int | None, int]],
     max_lines: int = 600,
+    remediation_hint: str = "",
 ) -> list[str]:
     """Evaluate (status, rel_path, base_lines, head_lines) and return violation messages."""
+    hint = remediation_hint.strip() or DEFAULT_REMEDIATION_HINT
     violations: list[str] = []
     for status, rel_path, base_lines, head_lines in entries:
         if is_ignored_path(rel_path):
@@ -71,17 +82,17 @@ def evaluate_ratchet(
         if base_lines is None:
             if head_lines > max_lines:
                 violations.append(
-                    f"NEW FILE TOO LARGE: {rel_path} has {head_lines} lines (limit {max_lines}). Split into focused modules."
+                    f"NEW FILE TOO LARGE: {rel_path} has {head_lines} lines (limit {max_lines}). {hint}"
                 )
         elif head_lines > max_lines:
             if base_lines <= max_lines:
                 violations.append(
-                    f"CROSSED LIMIT: {rel_path} grew from {base_lines} to {head_lines} lines (limit {max_lines})."
+                    f"CROSSED LIMIT: {rel_path} grew from {base_lines} to {head_lines} lines (limit {max_lines}). {hint}"
                 )
             elif head_lines > base_lines:
                 delta = head_lines - base_lines
                 violations.append(
-                    f"RATCHET VIOLATION: oversized file {rel_path} grew by +{delta} lines ({base_lines} -> {head_lines}, limit {max_lines}). Extract new logic into a separate module."
+                    f"RATCHET VIOLATION: oversized file {rel_path} grew by +{delta} lines ({base_lines} -> {head_lines}, limit {max_lines}). {hint}"
                 )
     return violations
 
@@ -92,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-ref", required=True)
     parser.add_argument("--head-ref", default="HEAD")
     parser.add_argument("--max-lines", type=int, default=600)
+    parser.add_argument("--report-only", action="store_true", help="Warn instead of failing on violations.")
+    parser.add_argument("--hint", default="", help="Custom remediation guidance appended to violation messages.")
     args = parser.parse_args(argv)
 
     entries: list[tuple[str, str, int | None, int]] = []
@@ -104,11 +117,12 @@ def main(argv: list[str] | None = None) -> int:
             continue
         entries.append((status, rel, base_lines, head_lines))
 
-    violations = evaluate_ratchet(entries=entries, max_lines=args.max_lines)
+    violations = evaluate_ratchet(entries=entries, max_lines=args.max_lines, remediation_hint=args.hint)
     if violations:
+        prefix = "WARNING" if args.report_only else "ERROR"
         for v in violations:
-            print(f"ERROR: {v}", file=sys.stderr)
-        return 1
+            print(f"{prefix}: {v}", file=sys.stderr)
+        return 0 if args.report_only else 1
     print(f"File size ratchet passed ({len(entries)} changed code files checked, max_lines={args.max_lines}).")
     return 0
 

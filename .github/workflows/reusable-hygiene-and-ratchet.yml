@@ -23,11 +23,26 @@ on:
         type: number
         required: false
         default: 15
+      max_function_lines:
+        description: Maximum lines for new Python functions and ratchet ceiling for existing long functions (0 disables)
+        type: number
+        required: false
+        default: 80
       run_complexity_ratchet:
-        description: Enforce Python cyclomatic complexity ratchet on pull requests
+        description: Enforce Python cyclomatic complexity and function length ratchet on pull requests
         type: boolean
         required: false
         default: true
+      report_only:
+        description: Report file-size and complexity/function-length ratchet violations as warnings instead of failing
+        type: boolean
+        required: false
+        default: false
+      remediation_hint:
+        description: Optional repository-specific remediation guidance appended to ratchet violations
+        type: string
+        required: false
+        default: ""
       run_secret_name_check:
         description: Warn (advisory, never blocking) about newly added secrets/vars names that break the org naming standard
         type: boolean
@@ -95,25 +110,38 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MAX_LINES: ${{ inputs.max_lines }}
+          REPORT_ONLY: ${{ inputs.report_only }}
+          REMEDIATION_HINT: ${{ inputs.remediation_hint }}
         run: |
           set -euo pipefail
-          python3 "$RUNNER_TEMP/pr-governance-scripts/file_size_ratchet.py" \
-            --base-ref "$BASE_SHA" \
-            --head-ref "$HEAD_SHA" \
-            --max-lines "$MAX_LINES"
+          args=(--base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" --max-lines "$MAX_LINES")
+          if [[ "$REPORT_ONLY" == "true" ]]; then
+            args+=(--report-only)
+          fi
+          if [[ -n "$REMEDIATION_HINT" ]]; then
+            args+=(--hint "$REMEDIATION_HINT")
+          fi
+          python3 "$RUNNER_TEMP/pr-governance-scripts/file_size_ratchet.py" "${args[@]}"
 
-      - name: Run Python complexity ratchet on pull request diff
+      - name: Run Python complexity and function-length ratchet on pull request diff
         if: ${{ inputs.run_complexity_ratchet && github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MAX_COMPLEXITY: ${{ inputs.max_complexity }}
+          MAX_FUNCTION_LINES: ${{ inputs.max_function_lines }}
+          REPORT_ONLY: ${{ inputs.report_only }}
+          REMEDIATION_HINT: ${{ inputs.remediation_hint }}
         run: |
           set -euo pipefail
-          python3 "$RUNNER_TEMP/pr-governance-scripts/complexity_ratchet.py" \
-            --base-ref "$BASE_SHA" \
-            --head-ref "$HEAD_SHA" \
-            --max-complexity "$MAX_COMPLEXITY"
+          args=(--base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" --max-complexity "$MAX_COMPLEXITY" --max-function-lines "$MAX_FUNCTION_LINES")
+          if [[ "$REPORT_ONLY" == "true" ]]; then
+            args+=(--report-only)
+          fi
+          if [[ -n "$REMEDIATION_HINT" ]]; then
+            args+=(--hint "$REMEDIATION_HINT")
+          fi
+          python3 "$RUNNER_TEMP/pr-governance-scripts/complexity_ratchet.py" "${args[@]}"
 
       - name: Check naming of newly added secrets and vars (advisory)
         if: ${{ inputs.run_secret_name_check && github.event_name == 'pull_request' }}
