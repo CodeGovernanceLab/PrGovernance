@@ -564,11 +564,9 @@ def unscanned_text(files: list[dict[str, Any]]) -> list[str]:
             continue
         if Path(file.get("filename") or "").suffix.lower() in BINARY_EXTENSIONS:
             continue
-        # A pure rename and an empty text file (an empty `__init__.py`, for
-        # example) carry no diff by design. A zero-change file that is not a
-        # rename can still hold data GitHub reports without a patch (a NUL byte
-        # makes a `.txt` binary), so its blob size has to confirm the emptiness;
-        # an unreadable blob is judged like a truncated diff.
+        # Pure deletions add no lines; renames and verified empty files have no diff.
+        if file.get("status") == "removed" and _expect_nonneg_int(file.get("additions")) == 0:
+            continue
         if file.get("changes") == 0 and (
             file.get("status") == "renamed" or file.get("_size") == 0
         ):
