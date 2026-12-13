@@ -1131,48 +1131,20 @@ test('owner_approval_paths narrows owner-approved to redline paths while keeping
   }
 });
 
-test('isBaseDriftRelevant ignores unrelated workflow/doc/other-module base commits and fails closed on overlap or policy changes', () => {
-  const prFiles = [{ filename: 'src/life/feature.ts', status: 'modified' }];
-  // Unrelated workflow pin bump does NOT invalidate review
-  assert.equal(gate.isBaseDriftRelevant({
-    baseCompare: { status: 'ahead', files: [{ filename: '.github/workflows/risk-gate.yml' }] },
-    prFiles,
-  }), false);
-  // Unrelated docs or other feature module does NOT invalidate review
-  assert.equal(gate.isBaseDriftRelevant({
-    baseCompare: { status: 'ahead', files: [{ filename: 'README.md' }, { filename: 'src/study/view.ts' }] },
-    prFiles,
-  }), false);
-  // Direct PR file overlap triggers base-outdated
-  assert.equal(gate.isBaseDriftRelevant({
-    baseCompare: { status: 'ahead', files: [{ filename: 'src/life/feature.ts' }] },
-    prFiles,
-  }), true);
-  // Same directory (shared module) overlap triggers base-outdated
-  assert.equal(gate.isBaseDriftRelevant({
-    baseCompare: { status: 'ahead', files: [{ filename: 'src/life/helper.ts' }] },
-    prFiles,
-  }), true);
-  // Build/dependency manifest change triggers base-outdated for code PRs
-  assert.equal(gate.isBaseDriftRelevant({
-    baseCompare: { status: 'ahead', files: [{ filename: 'package.json' }] },
-    prFiles,
-  }), true);
-  // Governance policy or AGENTS.md change triggers base-outdated
-  assert.equal(gate.isBaseDriftRelevant({
-    baseCompare: { status: 'ahead', files: [{ filename: '.github/governance/policy.json' }] },
-    prFiles,
-  }), true);
-  assert.equal(gate.isBaseDriftRelevant({
-    baseCompare: { status: 'ahead', files: [{ filename: 'AGENTS.md' }] },
-    prFiles,
-  }), true);
-  // Workflow PR overlapping with workflow base commit triggers base-outdated
-  assert.equal(gate.isBaseDriftRelevant({
-    baseCompare: { status: 'ahead', files: [{ filename: '.github/workflows/risk-gate.yml' }] },
-    prFiles: [{ filename: '.github/workflows/risk-gate.yml' }],
-  }), true);
-  // Diverged, missing, or truncated (>=300 files) compare fails closed
+test('isBaseDriftRelevant ignores sibling/doc/policy commits and fails closed on overlap or build manifests', () => {
+  const prFiles = [{ filename: 'src/life/feature.ts', status: 'modified' }, { filename: 'tests/test_a.py', status: 'modified' }];
+  const drift = (files, extra = {}) => gate.isBaseDriftRelevant({
+    baseCompare: { status: 'ahead', files: files.map(filename => ({ filename })) }, prFiles, ...extra,
+  });
+  for (const ok of [['.github/workflows/risk-gate.yml'], ['README.md', 'src/study/view.ts'],
+    ['src/life/helper.ts', 'tests/test_b.py'], ['.github/governance/policy.json', 'AGENTS.md']]) {
+    assert.equal(drift(ok), false);
+  }
+  for (const bad of [['src/life/feature.ts'], ['package.json'], ['governance/merge_gate.py']]) {
+    assert.equal(drift(bad), true);
+  }
+  assert.equal(drift(['src/shared/core.ts'], { policy: { shared_module_paths: ['src/shared/'] } }), true);
+  assert.equal(drift(['.github/workflows/risk-gate.yml'], { prFiles: [{ filename: '.github/workflows/risk-gate.yml' }] }), true);
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: { status: 'diverged', files: [{ filename: 'README.md' }] }, prFiles }), true);
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: { status: 'ahead', files: [] }, prFiles }), true);
   assert.equal(gate.isBaseDriftRelevant({ baseCompare: null, prFiles }), true);
