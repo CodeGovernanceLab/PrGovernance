@@ -241,6 +241,36 @@
         "pattern": "^[^/\\\\][^\\\\]*$",
         "minLength": 1
       }
+    },
+    "autoland": {
+      "description": "Optional AgentOps Autoland per-repository settings (read from the default branch by Autoland).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "merge_deploys": { "type": "boolean" },
+        "ai_review_wait_minutes": { "type": "number", "minimum": 0 },
+        "blocking_severity": { "type": "string", "enum": ["P0", "P1", "P2", "P3"] },
+        "owner_paths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "lease_hours": { "type": "number", "minimum": 1 },
+        "dependabot_auto": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["patch", "minor", "major"] } },
+        "dependabot_major": { "type": "string", "enum": ["review", "owner"] },
+        "agent_dispatch": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[\\w.-]+\\.ya?ml$" } },
+        "ops_dispatch": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[\\w.-]+\\.ya?ml$" } },
+        "ops_toggle": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[\\w.-]+\\.ya?ml$" } },
+        "flake_rerun_jobs": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "max_flake_reruns": { "type": "integer", "minimum": 0 },
+        "stuck": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "same_fingerprint": { "type": "integer", "minimum": 1 },
+            "oscillation": { "type": "boolean" },
+            "max_hours": { "type": "number", "minimum": 1 },
+            "max_fix_rounds": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
     }
   }
 }
