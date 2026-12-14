@@ -159,3 +159,93 @@ test('formatTrainSummaryMarkdown renders counts and lists cleanly', async () => 
   assert.match(md, /OrgA\/Repo1/);
   assert.match(md, /OrgA\/Repo3/);
 });
+
+test('planRepoReleaseTrain refuses policy update when historical targetSha predates minimum pin', async () => {
+  const { planRepoReleaseTrain } = await load();
+  const plan = planRepoReleaseTrain({
+    workflows: [
+      {
+        path: '.github/workflows/risk-gate.yml',
+        content: `uses: CodeGovernanceLab/PrGovernance/.github/workflows/risk-gate.yml@${OLD_SHA}\n`,
+      },
+    ],
+    policy: {
+      blocking_severity: 'P2',
+      block_unresolved_threads: true,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: true,
+    },
+    targetSha: NEW_SHA,
+    tierName: 'standard',
+    tier: {
+      blocking_severity: 'P1',
+      block_unresolved_threads: false,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: false,
+    },
+    pinAtLeastMin: true,
+    targetPinAtLeastMin: false,
+  });
+  assert.equal(plan.pinUpdates.length, 1);
+  assert.equal(plan.policyUpdate, null);
+  assert.match(plan.policySkippedReason, /target pin predates/);
+});
+
+test('planExistingBranchRecovery recovers unopened train branch ahead of base', async () => {
+  const { planExistingBranchRecovery, buildTrainPrContent } = await load();
+  const tier = {
+    blocking_severity: 'P1',
+    block_unresolved_threads: false,
+    require_clearing_label_on_r2: true,
+    require_owner_approval_on_r2: false,
+  };
+  const targetBranch = `chore/pr-governance-train-${NEW_SHA.slice(0, 8)}`;
+
+  const recovered = planExistingBranchRecovery({
+    branchExists: true,
+    planHasChanges: false,
+    openPulls: [],
+    targetBranch,
+    aheadBy: 2,
+    changedFiles: [
+      { filename: '.github/workflows/risk-gate.yml' },
+      { filename: '.github/governance/policy.json' },
+    ],
+    tierName: 'standard',
+    tier,
+  });
+  assert.ok(recovered);
+  assert.equal(recovered.recoveredFromBranch, true);
+  assert.equal(recovered.pinUpdates.length, 1);
+  assert.equal(recovered.policyUpdate?.tierName, 'standard');
+  const { title, body } = buildTrainPrContent(recovered, NEW_SHA);
+  assert.match(title, /pin \+ standard policy/);
+  assert.match(body, /Pinned/);
+
+  assert.equal(
+    planExistingBranchRecovery({
+      branchExists: true,
+      planHasChanges: false,
+      openPulls: [{ head: { ref: targetBranch } }],
+      targetBranch,
+      aheadBy: 2,
+      changedFiles: [{ filename: '.github/workflows/risk-gate.yml' }],
+      tierName: 'standard',
+      tier,
+    }),
+    null,
+  );
+  assert.equal(
+    planExistingBranchRecovery({
+      branchExists: true,
+      planHasChanges: false,
+      openPulls: [],
+      targetBranch,
+      aheadBy: 0,
+      changedFiles: [{ filename: '.github/workflows/risk-gate.yml' }],
+      tierName: 'standard',
+      tier,
+    }),
+    null,
+  );
+});

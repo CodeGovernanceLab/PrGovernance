@@ -73,6 +73,7 @@ export function planRepoReleaseTrain({
   tierName = null,
   tier = null,
   pinAtLeastMin = true,
+  targetPinAtLeastMin = true,
 }) {
   const pinUpdates = [];
   for (const wf of workflows) {
@@ -91,7 +92,8 @@ export function planRepoReleaseTrain({
   let policySkippedReason = null;
   if (tierName && tier && policy && typeof policy === 'object' && !sameTier(policy, tier)) {
     const hasRiskGatePinUpdate = pinUpdates.some(u => u.path === RISK_GATE_PATH);
-    if (hasRiskGatePinUpdate || pinAtLeastMin) {
+    const effectivePinAtLeastMin = hasRiskGatePinUpdate ? targetPinAtLeastMin : pinAtLeastMin;
+    if (effectivePinAtLeastMin) {
       policyUpdate = {
         path: POLICY_PATH,
         blobSha: policyBlobSha || null,
@@ -100,7 +102,9 @@ export function planRepoReleaseTrain({
         nextContent: `${JSON.stringify(applyTier(policy, tier), null, 2)}\n`,
       };
     } else {
-      policySkippedReason = `pin predates ${MIN_POLICY_PIN_SHA.slice(0, 8)}`;
+      policySkippedReason = hasRiskGatePinUpdate
+        ? `target pin predates ${MIN_POLICY_PIN_SHA.slice(0, 8)}`
+        : `pin predates ${MIN_POLICY_PIN_SHA.slice(0, 8)}`;
     }
   }
 
@@ -109,6 +113,44 @@ export function planRepoReleaseTrain({
     policyUpdate,
     policySkippedReason,
     hasChanges: pinUpdates.length > 0 || Boolean(policyUpdate),
+  };
+}
+
+export function planExistingBranchRecovery({
+  branchExists = false,
+  planHasChanges = false,
+  openPulls = [],
+  targetBranch = '',
+  aheadBy = 0,
+  changedFiles = [],
+  tierName = null,
+  tier = null,
+}) {
+  if (!branchExists || planHasChanges) return null;
+  const existingPr = (Array.isArray(openPulls) ? openPulls : []).find(
+    pr => String(pr?.head?.ref || pr?.headRefName || '') === targetBranch,
+  );
+  if (existingPr) return null;
+  if (!(Number.isInteger(aheadBy) && aheadBy > 0)) return null;
+
+  const paths = (Array.isArray(changedFiles) ? changedFiles : [])
+    .map(entry => (typeof entry === 'string' ? entry : String(entry?.filename || '')))
+    .filter(Boolean);
+  const pinUpdates = paths
+    .filter(path => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path))
+    .map(path => ({ path, blobSha: null, refs: [], nextContent: '' }));
+  const policyChanged = paths.includes(POLICY_PATH);
+  const policyUpdate = policyChanged && tierName && tier
+    ? { path: POLICY_PATH, blobSha: null, tierName, tier, nextContent: '' }
+    : null;
+  if (!pinUpdates.length && !policyUpdate) return null;
+
+  return {
+    pinUpdates,
+    policyUpdate,
+    policySkippedReason: null,
+    hasChanges: true,
+    recoveredFromBranch: true,
   };
 }
 
@@ -290,6 +332,16 @@ function main(argv) {
     return 2;
   }
 
+  let targetCmpStatus = '';
+  if (sha !== MIN_POLICY_PIN_SHA) {
+    try {
+      targetCmpStatus = retry(() => api(`repos/${ACTION}/compare/${MIN_POLICY_PIN_SHA}...${sha}`)).status || '';
+    } catch {
+      targetCmpStatus = '';
+    }
+  }
+  const targetPinAtLeastMin = isPinAtLeast(sha, MIN_POLICY_PIN_SHA, targetCmpStatus);
+
   const reposManifest = JSON.parse(readFileSync(join(HERE, 'repos.json'), 'utf8'));
   const policyManifest = JSON.parse(readFileSync(join(HERE, 'policy-tiers.json'), 'utf8'));
   const repositories = resolveTargetRepositories(argv, reposManifest, policyManifest);
@@ -306,9 +358,10 @@ function main(argv) {
       continue;
     }
 
-    if (!force) {
-      try {
-        const openPulls = retry(() => api(`repos/${repo}/pulls?state=open&per_page=100`));
+    let openPulls = [];
+    try {
+      openPulls = retry(() => api(`repos/${repo}/pulls?state=open&per_page=100`));
+      if (!force) {
         const blocker = findOpenTrainOrConflictPr(openPulls, branch);
         if (blocker) {
           results.deferred.push({
@@ -317,9 +370,9 @@ function main(argv) {
           });
           continue;
         }
-      } catch {
-        // Best-effort conflict check.
       }
+    } catch {
+      openPulls = [];
     }
 
     let branchExists = false;
@@ -379,9 +432,42 @@ function main(argv) {
       tierName,
       tier,
       pinAtLeastMin,
+      targetPinAtLeastMin,
     });
 
     if (!plan.hasChanges) {
+      if (branchExists) {
+        try {
+          const branchCmp = retry(() => api(`repos/${repo}/compare/${base}...${branch}`));
+          const recoveryPlan = planExistingBranchRecovery({
+            branchExists,
+            planHasChanges: plan.hasChanges,
+            openPulls,
+            targetBranch: branch,
+            aheadBy: Number(branchCmp?.ahead_by || 0),
+            changedFiles: branchCmp?.files || [],
+            tierName,
+            tier,
+          });
+          if (recoveryPlan) {
+            const rParts = [];
+            if (recoveryPlan.pinUpdates.length) rParts.push(`pin ${recoveryPlan.pinUpdates.length} workflow(s) to ${short}`);
+            if (recoveryPlan.policyUpdate) rParts.push(`policy tier ${recoveryPlan.policyUpdate.tierName}`);
+            const rSummary = rParts.join(' + ');
+            if (dryRun) {
+              results.opened.push({ repo, summary: `would open PR for existing branch (${rSummary})` });
+            } else {
+              const { title, body } = buildTrainPrContent(recoveryPlan, sha);
+              const url = openPull(repo, branch, base, title, body);
+              results.opened.push({ repo, summary: `${url} (recovered: ${rSummary})` });
+            }
+            continue;
+          }
+        } catch (error) {
+          results.failed.push({ repo, reason: `branch recovery failed (${error.message.split('\n')[0]})` });
+          continue;
+        }
+      }
       results.skipped.push(repo);
       continue;
     }
