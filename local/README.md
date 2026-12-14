@@ -13,8 +13,8 @@ gets the same rules.
 | Hook | Refuses |
 | --- | --- |
 | `pre-commit` | staged credentials, tracked `.env`/key/keystore files |
-| `commit-msg` | headers that are not conventional, or longer than 72 characters |
-| `pre-push` | direct pushes to `main`/`master`, non-fast-forward pushes, moving or deleting an existing tag |
+| `commit-msg` | nonconventional headers, headers over 72 characters, body or footer lines over 100 characters (ignores lines starting with `#`) |
+| `pre-push` | direct pushes to `main`/`master`, non-fast-forward pushes, moving or deleting an existing tag, Gitleaks findings in outgoing commits |
 
 `audit` runs the same secret and sensitive-file scan over the whole tracked tree.
 Use it before publishing a repository or after importing history.
@@ -37,6 +37,36 @@ skipped.
 
 `audit` reads the committed tree (`HEAD`); `audit --staged` reads the index.
 That keeps a staged deletion from hiding a credential that is still committed.
+
+## Enable hooks globally
+
+From the root of a dedicated, trusted PrGovernance checkout, run once:
+
+```sh
+git config --global core.hooksPath "$PWD/local"
+```
+
+Keep this checkout at that path and on trusted revisions. Git executes its
+hooks in every clone unless a repository or worktree overrides the setting.
+This replaces the previous global hooks path. Without an installed policy
+snapshot the hooks protect `main` and `master`, enforce a 72-character header limit,
+and allow no path or value exceptions. Worktree policy files are ignored.
+
+Put Gitleaks 8.30.1 on the Git process's `PATH`. The push hook uses
+`pr-governance/scripts/secret_scan.py` and the accompanying organization
+`.gitleaks.toml`.
+
+For each outgoing ref, the hook excludes history reachable from its old tip
+on the push target. For both new and existing refs, it also excludes history
+in local remote-tracking refs when the remote has a single fetch URL matching
+the push destination and no explicit `pushurl`. Keep those refs current.
+
+If the target is uncertain or a `pushurl` is configured, the hook ignores
+tracking refs. A new ref then gets a full scan including root commits.
+When no commits remain, the hook skips the scan.
+
+A missing Gitleaks executable produces one warning and skips only this scan.
+Findings and scan errors block the push.
 
 ## Install in a repository
 
@@ -77,8 +107,14 @@ python3 PrGovernance/local/governance.py vendor --root <repository> \
 canonical source file is missing or any worktree destination is a symlink or
 non-regular file.
 
-A repository that vendors `.githooks/` can instead run
-`python3 .githooks/governance.py install` once from the reviewed default branch.
+`vendor` copies only the merge-gate files above; it never writes `.githooks/`.
+The trusted checkout installs the scanner and rules alongside the hooks.
+For private repositories, `scripts/init_repo.py` writes the hooks plus
+`secret_scan.py` and `.gitleaks.toml` into `.githooks/`. Both files are required
+by `install` and `verify`; re-run `init_repo.py` to add them to an older
+`.githooks/`, since it only writes missing files. To install from the committed
+copy, run `python3 .githooks/governance.py install` once from the reviewed
+default branch.
 
 `install` copies the runner, the shims and a snapshot of `governance.json` into
 the common git directory (`.git/governance/`, shared by linked worktrees), makes
@@ -97,8 +133,7 @@ replace those scripts. When `extensions.worktreeConfig` sets a per-worktree
 `core.hooksPath`, `install` updates that value too. Checking out a branch cannot
 replace an installed hook or its policy. Commit `.githooks/` so every clone has
 the source, and re-run `install` from a trusted copy whenever the policy or the
-runner changes. Each developer and each agent installs once per clone; CI cannot
-do it for them.
+runner changes. This per-clone installation overrides the global hooks path.
 
 ## Commands
 
@@ -156,7 +191,7 @@ The installed snapshot of `.githooks/governance.json` overrides the defaults:
 }
 ```
 
-`ignore_paths` skips a path in both the hook scan and the publication audit. An
+`ignore_paths` skips a path in both the staged scan and the publication audit. An
 entry ending in `/` names a directory; anything else must match the whole path,
 so ignoring `governance.json` cannot also hide `governance.json.bak`. The
 vendored hook files need no entry because the runner and shims contain no
@@ -171,7 +206,7 @@ trusted copy.
 ## Limits
 
 - Hooks are local. `git commit --no-verify` and `git push --no-verify` skip
-  them, and a clone that never ran `install` has no hooks. The control is
+  them, and clones need either global hooks or a per-clone installation. The control is
   discipline plus the publication audit, not enforcement.
 - The audit scans the current tree, not history. A credential removed from a
   file is still in the objects; rotate it if it ever appears in a finding.

@@ -4,10 +4,10 @@
 The private repositories run on a plan that provides neither protected branches
 nor secret scanning, and hosted Actions may be blocked by billing. The checks a
 public repository enforces in Actions therefore run here instead: staged
-secrets, commit headers, direct or forced pushes to a protected branch, and a
+secrets, commit messages, direct or forced pushes to a protected branch, and a
 publication audit over tracked files.
 
-Every command fails closed and prints the finding that stopped it. The rules are
+The push scan warns and skips when Gitleaks is unavailable. The rules are
 intentionally conservative: a false positive costs one rewrite, a false negative
 publishes a credential.
 """
@@ -16,6 +16,7 @@ import argparse
 import codecs
 import difflib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 DEFAULT_CONFIG = {
@@ -376,26 +378,37 @@ DRIFT_FILES = (
 )
 
 
+def scanner_files(source):
+    if source.name == "local":
+        action = source.parent / "pr-governance"
+        return action / "scripts/secret_scan.py", action / ".gitleaks.toml"
+    return source / "secret_scan.py", source / ".gitleaks.toml"
+
+
+def hook_sources(source):
+    return [source / name for name in HOOK_FILES] + list(scanner_files(source))
+
+
 def verify(root, source=None, include_merge_gate=False):
     root = repository_root(root)
     hook_source = Path(source) if source else Path(root) / ".githooks"
-    names = list(HOOK_FILES)
-    missing = [name for name in names if not (hook_source / name).is_file()]
+    files = hook_sources(hook_source)
+    missing = [path for path in files if not path.is_file()]
     if missing:
-        return [f"missing file {name} in {hook_source}" for name in missing]
+        return [f"missing file {path.name} in {path.parent}" for path in missing]
     target = Path(git_output(root, "rev-parse", "--path-format=absolute",
                              "--git-common-dir").strip()) / "governance"
     policy = hook_source / "governance.json"
     expected_policy = policy.read_text() if policy.is_file() else "{}\n"
     problems = []
-    for name in names:
-        installed = target / name
+    for path in files:
+        installed = target / path.name
         if installed.is_symlink() or not installed.is_file():
             problems.append(f"{installed} is missing; run install")
             continue
-        if installed.read_bytes() != (hook_source / name).read_bytes():
-            problems.append(f"{installed} differs from {hook_source / name}; run install")
-        if not os.access(installed, os.X_OK):
+        if installed.read_bytes() != path.read_bytes():
+            problems.append(f"{installed} differs from {path}; run install")
+        if path.name in HOOK_FILES and not os.access(installed, os.X_OK):
             problems.append(f"{installed} is not executable; run install")
     installed_policy = target / "governance.json"
     if installed_policy.is_symlink() or not installed_policy.is_file():
@@ -450,17 +463,84 @@ def verify(root, source=None, include_merge_gate=False):
 def hook_commit_msg(root, message_file):
     if not message_file:
         return ["commit-msg hook needs the message file"]
-    error = check_header(Path(message_file).read_text(), config(root))
-    return [error] if error else []
+    text = Path(message_file).read_text().splitlines()
+    # `git commit -v` appends the diff below this marker; Git drops it from the message.
+    scissors = "# ------------------------ >8 ------------------------"
+    if scissors in text:
+        text = text[:text.index(scissors)]
+    lines = [(number, line) for number, line in enumerate(text, 1) if not line.startswith("#")]
+    error = check_header(lines[0][1] if lines else "", config(root))
+    problems = [error] if error else []
+    for number, line in lines[1:]:
+        if len(line) > 100:
+            problems.append(f"commit body/footer line {number} is {len(line)} characters (max 100)")
+    return problems
 
 
-def hook_pre_push(root, lines):
+def tracks_push_target(root, remote, url):
+    # Git supplies the URL as both arguments for a push without a named remote.
+    if not remote or not url or remote == url:
+        return False
+    if git("-C", root, "config", "--get-all", f"remote.{remote}.pushurl").returncode != 1:
+        return False
+    fetch = git("-C", root, "remote", "get-url", "--all", "--", remote)
+    return fetch.returncode == 0 and fetch.stdout.splitlines() == [url]
+
+
+def scan_push(root, updates, remote, url):
+    binary = shutil.which("gitleaks")
+    if not binary:
+        print("governance: warning: gitleaks not found; skipping push secret scan", file=sys.stderr)
+        return []
+    script, rules = scanner_files(Path(__file__).resolve().parent)
+    if not script.is_file() or not rules.is_file():
+        return ["missing secret_scan.py or .gitleaks.toml; install from PrGovernance/local"]
+    spec = importlib.util.spec_from_file_location("secret_scan", script)
+    scanner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scanner)
+    tracked = [f"--remotes={remote}"] if tracks_push_target(root, remote, url) else []
+    for head, old in updates:
+        # The old tip comes directly from the push target, even with a pushurl.
+        previous = [] if ZERO_SHA.match(old) else [old]
+        revisions = git_output(root, "rev-list", "--boundary", head, "--not",
+                               *tracked, *previous, "--").splitlines()
+        if not revisions:
+            continue
+        bases = [rev[1:] for rev in revisions if rev.startswith("-")]
+        if len(bases) == 1:
+            found = scanner.range_scan(binary, bases[0], head, root=root, config=rules)
+        else:
+            # The range CLI requires one base. Include root commits on an
+            # empty remote and exclude every boundary on a multi-base push.
+            opts = " ".join(["--diff-merges=first-parent", head, *("^" + base for base in bases)])
+            with tempfile.TemporaryDirectory() as directory:
+                found = scanner.scan(binary, "git", root, Path(directory) / "range.json",
+                                     config=rules, log_opts=opts)
+        if found:
+            return ["Gitleaks found credentials in outgoing commits; push blocked"]
+    return []
+
+
+def hook_pre_push(root, lines, remote=None, url=None):
     settings = config(root)
 
     def is_ancestor(old, new):
         return git("-C", root, "merge-base", "--is-ancestor", old, new).returncode == 0
 
-    return protected_push(lines, settings, is_ancestor)
+    problems = protected_push(lines, settings, is_ancestor)
+    if problems:
+        return problems
+    updates = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 4 and not ZERO_SHA.match(parts[1]) and parts[1] != parts[3]:
+            updates.append((parts[1], parts[3]))
+    if not updates:
+        return []
+    try:
+        return scan_push(root, updates, remote, url)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return ["secret scan failed; push blocked, raw output suppressed"]
 
 
 def inside(path, base):
@@ -629,38 +709,33 @@ def vendor(root, source=None):
 def install(root, source=None, include_merge_gate=False):
     root = repository_root(root)
     source = Path(source) if source else Path(root) / ".githooks"
-    names = list(HOOK_FILES)
-    required = list(names)
-    if include_merge_gate:
-        required.extend(src_name for src_name, _ in MERGE_GATE_FILES)
-    missing = [name for name in required if not (source / name).is_file()]
+    files = hook_sources(source)
+    gate_files = [source / name for name, _ in MERGE_GATE_FILES] if include_merge_gate else []
+    required = files + gate_files
+    missing = [path for path in required if not path.is_file()]
     if missing:
-        return [f"missing file {name} in {source}" for name in missing]
+        return [f"missing file {path.name} in {path.parent}" for path in missing]
     target = Path(git_output(root, "rev-parse", "--path-format=absolute",
                              "--git-common-dir").strip()) / "governance"
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         return [f"{target} is not a regular directory"]
-    if include_merge_gate:
-        dest_errors = [
-            error
-            for src_name, _ in MERGE_GATE_FILES
-            for error in [_validate_regular_destination(target, src_name)]
-            if error
-        ]
-        if dest_errors:
-            return dest_errors
+    for path in required:
+        error = _validate_regular_destination(target, path.name)
+        if error:
+            return [error]
     layout = repository_layout(root)
     worktrees = [str(path) for path in layout[2] if Path(path).is_dir()]
     enabled = git("-C", root, "config", "--bool", "--get", "extensions.worktreeConfig")
     if enabled.stdout.strip() != "true":
         worktrees = [root]
-    sources, conflicts = inherited_hooks(worktrees, target, layout, names)
+    sources, conflicts = inherited_hooks(worktrees, target, layout, HOOK_FILES)
     if conflicts:
         return conflicts
     target.mkdir(parents=True, exist_ok=True)
-    for name in names:
-        shutil.copyfile(source / name, target / name)
-        (target / name).chmod(0o755)
+    for path in files:
+        shutil.copyfile(path, target / path.name)
+        if path.name in HOOK_FILES:
+            (target / path.name).chmod(0o755)
     policy = source / "governance.json"
     (target / "governance.json").write_text(policy.read_text() if policy.is_file() else "{}\n")
     for name, inherited in sorted(sources.items()):
@@ -689,9 +764,8 @@ def install(root, source=None, include_merge_gate=False):
                 or Path(configured).resolve() != target.resolve()):
             return [f"core.hooksPath for {worktree} is overridden by worktree or "
                     f"environment config: {configured or 'unset'}"]
-    if include_merge_gate:
-        for src_name, _ in MERGE_GATE_FILES:
-            shutil.copyfile(source / src_name, target / src_name)
+    for path in gate_files:
+        shutil.copyfile(path, target / path.name)
     return []
 
 
@@ -706,6 +780,7 @@ def main(argv):
                         choices=["audit", "pre-commit", "commit-msg", "pre-push", "install",
                                  "vendor", "verify", "check-drift"])
     parser.add_argument("argument", nargs="?")
+    parser.add_argument("push_url", nargs="?")
     parser.add_argument("--staged", action="store_true",
                         help="audit the index instead of the committed tree")
     parser.add_argument("--root", default=".")
@@ -729,7 +804,8 @@ def main(argv):
             "audit": lambda: audit(root, options.staged, config(root)),
             "pre-commit": lambda: hook_pre_commit(root),
             "commit-msg": lambda: hook_commit_msg(root, options.argument),
-            "pre-push": lambda: hook_pre_push(root, sys.stdin.read().splitlines()),
+            "pre-push": lambda: hook_pre_push(root, sys.stdin.read().splitlines(),
+                                              options.argument, options.push_url),
         }[options.command]()
     for problem in problems:
         print(f"governance: {problem}", file=sys.stderr)
