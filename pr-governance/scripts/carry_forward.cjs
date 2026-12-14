@@ -139,4 +139,4 @@ async function collectCarriedOwnerApproval(github, repo, pr, files, commits, tim
   }
 }
 
-module.exports = { filesFingerprint, ownerApprovalCarriedForward, collectCarriedOwnerApproval };
+module.exports = { filesFingerprint, ownerApprovalCarriedForward, collectCarriedOwnerApproval, isBaseAncestor };

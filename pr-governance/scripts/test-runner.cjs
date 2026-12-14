@@ -947,3 +947,45 @@ test('a base commit overlapping a PR file still publishes base-outdated', async 
   assert.deepEqual(states(m), [['pr-template', 'success'], ['ai-review', 'failure'], ['risk-gate', 'failure']]);
   assert.equal(m.statuses.find(s => s.context === 'ai-review').description, 'base-outdated: rebase to re-evaluate');
 });
+
+test('runner verifies Dependabot base-merge parent ancestry against base.sha before exempting pr-template', async () => {
+  const depSha = '1'.repeat(40);
+  const mergeSha = '2'.repeat(40);
+  const mergedParentSha = '3'.repeat(40);
+  const makeFixture = () => {
+    const f = receiptMarker(fixture({
+      path: 'package-lock.json',
+      body: 'Bumps otpauth from 9.5.2 to 9.6.0.',
+      commits: [
+        {
+          sha: depSha,
+          author: { login: 'dependabot[bot]' },
+          committer: { login: 'web-flow' },
+          parents: [{ sha: mergedParentSha }],
+          commit: { message: 'chore: bump otpauth', verification: { verified: true } },
+        },
+        {
+          sha: mergeSha,
+          author: { login: 'agentops-coordinator[bot]' },
+          committer: { login: 'web-flow' },
+          parents: [{ sha: depSha }, { sha: mergedParentSha }],
+          commit: { message: "Merge branch 'main' into dependabot/npm/otpauth", verification: { verified: true } },
+        },
+      ],
+    }));
+    f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
+    return f;
+  };
+
+  // Ancestor proven (`ahead`): pr-template exempts cleanly.
+  const mOk = mock(makeFixture());
+  mOk.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: { status: 'ahead' } });
+  await runMock(mOk);
+  assert.equal(mOk.statuses.find(s => s.context === 'pr-template').state, 'success');
+
+  // Diverged (not an ancestor of base.sha): pr-template fails closed.
+  const mBad = mock(makeFixture());
+  mBad.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: { status: 'diverged' } });
+  await runMock(mBad);
+  assert.equal(mBad.statuses.find(s => s.context === 'pr-template').state, 'failure');
+});
