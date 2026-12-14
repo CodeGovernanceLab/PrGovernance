@@ -1,8 +1,8 @@
 # PrGovernance
 
-Canonical pull request and repository governance shared across `Pigbibi`,
-`GdeiAssistant`, and `QuantStrategyLab`. It publishes verifiable check statuses;
-branch protection, not this repository, enforces merges.
+Canonical pull request and repository governance shared across `CodeGovernanceLab`,
+`Pigbibi`, `GdeiAssistant`, and `QuantStrategyLab`. It publishes verifiable check
+statuses; branch protection, not this repository, enforces merges.
 
 ## Layout
 
@@ -25,8 +25,9 @@ Private repositories without protected branches run `local/` Git hooks and
 
 ## Consuming the canonical action
 
-Pin downstream caller workflows across `Pigbibi`, `GdeiAssistant`, and
-`QuantStrategyLab` to a reviewed commit SHA of `CodeGovernanceLab/PrGovernance`:
+Pin downstream caller workflows across `CodeGovernanceLab`, `Pigbibi`,
+`GdeiAssistant`, and `QuantStrategyLab` to a reviewed commit SHA of
+`CodeGovernanceLab/PrGovernance`:
 
 ```yaml
 uses: CodeGovernanceLab/PrGovernance/pr-governance@<40-char-sha>
@@ -46,9 +47,14 @@ python3 PrGovernance/local/governance.py install --root <repository> \
 ## Boundaries
 
 The action never checks out pull request code, pushes commits, modifies labels,
-or merges pull requests. AI review is advisory by default. Set `"ai_review": "required"`
-to enforce the current-head receipt rules. Screenshots and prose claims never
-count as receipts.
+or merges pull requests. AI review is `advisory` by default: findings and missing
+receipts never block merges unless a repository explicitly sets
+`"ai_review": "required"`. Screenshots and prose claims never count as receipts.
+
+When `require_owner_approval_on_r2` is paired with `owner_approval_paths`, only
+trust-root and mandatory redline paths require `owner-approved`. Other R2
+changes (including ordinary business and funds-path code outside those paths)
+clear with `agent-approved` after CI passes.
 
 See [pr-governance/README.md](pr-governance/README.md) for risk tiers and
 [local/README.md](local/README.md) for local hook enforcement.
