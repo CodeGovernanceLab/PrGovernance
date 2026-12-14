@@ -988,4 +988,12 @@ test('runner verifies Dependabot base-merge parent ancestry against base.sha bef
   mBad.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: { status: 'diverged' } });
   await runMock(mBad);
   assert.equal(mBad.statuses.find(s => s.context === 'pr-template').state, 'failure');
+
+  // Dependabot-authored 2-parent merge commit with diverged second parent also fails closed.
+  const depMergeFixture = makeFixture();
+  depMergeFixture.snapshot.commits[1].author = { login: 'dependabot[bot]' };
+  const mDepBad = mock(depMergeFixture);
+  mDepBad.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: { status: 'diverged' } });
+  await runMock(mDepBad);
+  assert.equal(mDepBad.statuses.find(s => s.context === 'pr-template').state, 'failure');
 });

@@ -799,6 +799,48 @@ test('verified Dependabot manifest/lockfile PRs are exempt from pr-template with
   assert.equal(unsignedMerge.dependabot.manifest_template_exempt, false);
   assert.equal(unsignedMerge.template.ok, false);
 
+  // Verified dependabot[bot]-authored 2-parent merge commit MUST still pass ancestry check on BOTH exemption paths.
+  const depAuthoredMerge = {
+    sha: mergeSha,
+    author: { login: 'dependabot[bot]' },
+    committer: { login: 'web-flow' },
+    parents: [{ sha: depSha }, { sha: rogueSha }],
+    commit: { message: "Merge branch 'main' into dependabot/npm/x", verification: { verified: true } },
+  };
+  for (const flag of [false, true]) {
+    const depMergeMissingProof = evaluate(build({
+      files: [makeFile('package.json')],
+      commits: [depCommit, depAuthoredMerge],
+      flag,
+    }));
+    assert.equal(depMergeMissingProof.dependabot.detected, false);
+    assert.equal(depMergeMissingProof.dependabot.manifest_template_exempt, false);
+    assert.equal(depMergeMissingProof.dependabot.template_exempt, false);
+    assert.equal(depMergeMissingProof.template.ok, false);
+  }
+  const depMergeWithProof = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [depCommit, { ...depAuthoredMerge, parents: [{ sha: depSha }, { sha: oldBaseSha }] }],
+    flag: true,
+    dependabotBaseMerges: [{ sha: mergeSha, parents: [depSha, oldBaseSha], base_sha: 'b'.repeat(40), base_ancestor: true }],
+  }));
+  assert.equal(depMergeWithProof.dependabot.manifest_template_exempt, true);
+  assert.equal(depMergeWithProof.template.ok, true);
+
+  // Non-manifest file listed in dependabotPolicy.files must NEVER get template exemption on either path.
+  for (const flag of [false, true]) {
+    const managedNonManifest = build({
+      files: [makeFile('src/generated.py')],
+      commits: [depCommit],
+      flag,
+    });
+    managedNonManifest.snapshot.dependabotPolicy = { files: ['src/generated.py'], action_files: [] };
+    const res = evaluate(managedNonManifest);
+    assert.equal(res.dependabot.manifest_template_exempt, false);
+    assert.equal(res.dependabot.template_exempt, false);
+    assert.equal(res.template.ok, false);
+  }
+
   // 4. Other negative cases: non-manifest files (even with flag: true!), non-Dependabot author, unverified commit, 1-parent commit, non-base merge.
   const mixed = evaluate(build({
     files: [makeFile('package.json'), makeFile('src/app.js')],

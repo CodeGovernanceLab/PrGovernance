@@ -854,15 +854,19 @@ function dependabotUpdateType(commits) {
 // Dependency manifests and lockfiles that Dependabot updates without executable code.
 const DEPENDABOT_MANIFEST_FILE_RE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:[-_.A-Za-z0-9]+)?\.txt|setup\.cfg|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|Podfile(?:\.lock)?|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|gradle\.lockfile|libs\.versions\.toml|pom\.xml|composer\.json|composer\.lock|pubspec\.yaml|pubspec\.lock|mix\.exs|mix\.lock|Directory\.Packages\.props|packages\.lock\.json|\.terraform\.lock\.hcl)$/i;
 
-function isDependencyManifestFile(filePath, managedFiles = []) {
+function isDependencyManifestFile(filePath) {
   const clean = String(filePath || '').trim().replace(/^\.\//, '');
   if (!clean) return false;
-  if (DEPENDABOT_MANIFEST_FILE_RE.test(clean)) return true;
-  return Array.isArray(managedFiles) && managedFiles.includes(clean);
+  return DEPENDABOT_MANIFEST_FILE_RE.test(clean);
+}
+
+function isMergeCommit(commit) {
+  return Array.isArray(commit?.parents) && commit.parents.length > 1;
 }
 
 function isVerifiedDependabotCommit(commit) {
-  return commit?.author?.login === DEPENDABOT
+  return !isMergeCommit(commit)
+    && commit?.author?.login === DEPENDABOT
     && commit?.committer?.login === 'web-flow'
     && commit?.commit?.verification?.verified === true;
 }
@@ -922,8 +926,8 @@ function dependabotEvidence(snapshot, policy) {
     && (snapshot.pr.changed_files == null || files.length === snapshot.pr.changed_files);
   const manifestsOnly = filesComplete && files.every(file => {
     if (!file || typeof file.filename !== 'string' || !file.filename) return false;
-    if (!isDependencyManifestFile(file.filename, managedFiles)) return false;
-    if (file.previous_filename && !isDependencyManifestFile(file.previous_filename, managedFiles)) return false;
+    if (!isDependencyManifestFile(file.filename)) return false;
+    if (file.previous_filename && !isDependencyManifestFile(file.previous_filename)) return false;
     return true;
   });
   const verified = commits.every(isVerifiedDependabotCommit);
@@ -935,14 +939,15 @@ function dependabotEvidence(snapshot, policy) {
       .filter(entry => entry && isSha(entry.sha))
       .map(entry => [entry.sha, entry]),
   );
-  const verifiedOrBaseMerge = hasDependabotCommit && commits.every(
-    commit => isVerifiedDependabotCommit(commit)
-      || isVerifiedDependabotBaseMerge(
+  const verifiedOrBaseMerge = hasDependabotCommit && commits.every(commit => (
+    isMergeCommit(commit)
+      ? isVerifiedDependabotBaseMerge(
         commit, policy.owner?.login, snapshot.pr.base?.ref, baseSha, verifiedMergesBySha, prCommitShas,
-      ),
-  );
+      )
+      : isVerifiedDependabotCommit(commit)
+  ));
   const manifestTemplateExempt = verifiedOrBaseMerge && manifestsOnly;
-  const policyTemplateExempt = verified && manifestsOnly && policy.dependabot_template_exemption === true;
+  const policyTemplateExempt = verified && verifiedOrBaseMerge && manifestsOnly && policy.dependabot_template_exemption === true;
   if (!verified) {
     return { ...result, action_files: actionFiles, managed_files: managedFiles,
       template_exempt: false, manifest_template_exempt: manifestTemplateExempt };
@@ -1193,6 +1198,6 @@ module.exports = {
   validatePolicy, reviewerChain, validateReviewer, reviewersFromEnv, reviewerFromEnv, resolveReviewerPolicy,
   pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
-  reviewerEvidence, dependabotEvidence, isDependencyManifestFile, isVerifiedDependabotCommit, labelEvidence, filesFingerprint, templateVerdict, evaluate,
+  reviewerEvidence, dependabotEvidence, isDependencyManifestFile, isMergeCommit, isVerifiedDependabotCommit, labelEvidence, filesFingerprint, templateVerdict, evaluate,
   isBaseDriftRelevant, unprivilegedWorkflow,
 };

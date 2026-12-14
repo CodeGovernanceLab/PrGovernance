@@ -273,12 +273,12 @@ async function collectDependabotBaseMerges(github, repo, pr, commits, gateApi) {
   if (!Array.isArray(commits) || !commits.length || commits.length >= 250) return null;
   const baseSha = pr.base?.sha;
   if (!gateApi.isSha(baseSha)) return null;
-  const nonDep = commits.filter(commit => !gateApi.isVerifiedDependabotCommit(commit));
-  if (!nonDep.length) return null;
+  const mergesOrNonDep = commits.filter(commit => gateApi.isMergeCommit(commit) || !gateApi.isVerifiedDependabotCommit(commit));
+  if (!mergesOrNonDep.length) return null;
   const prCommitShas = new Set(commits.map(c => c?.sha).filter(gateApi.isSha));
   const verified = [];
   try {
-    for (const commit of nonDep) {
+    for (const commit of mergesOrNonDep) {
       if (!gateApi.isSha(commit?.sha)) return null;
       if (commit.committer?.login !== 'web-flow' || commit.commit?.verification?.verified !== true) return null;
       const parents = Array.isArray(commit.parents) ? commit.parents.map(p => p?.sha) : [];
