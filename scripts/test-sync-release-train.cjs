@@ -213,6 +213,8 @@ test('planExistingBranchRecovery recovers unopened train branch ahead of base', 
     ],
     tierName: 'standard',
     tier,
+    pinAtLeastMin: true,
+    targetPinAtLeastMin: true,
   });
   assert.ok(recovered);
   assert.equal(recovered.recoveredFromBranch, true);
@@ -221,6 +223,44 @@ test('planExistingBranchRecovery recovers unopened train branch ahead of base', 
   const { title, body } = buildTrainPrContent(recovered, NEW_SHA);
   assert.match(title, /pin \+ standard policy/);
   assert.match(body, /Pinned/);
+
+  // Recovery refuses policy update when branch/target pin predates MIN_POLICY_PIN_SHA.
+  assert.equal(
+    planExistingBranchRecovery({
+      branchExists: true,
+      planHasChanges: false,
+      openPulls: [],
+      targetBranch,
+      aheadBy: 2,
+      changedFiles: [
+        { filename: '.github/workflows/risk-gate.yml' },
+        { filename: '.github/governance/policy.json' },
+      ],
+      tierName: 'standard',
+      tier,
+      pinAtLeastMin: false,
+      targetPinAtLeastMin: true,
+    }),
+    null,
+  );
+  assert.equal(
+    planExistingBranchRecovery({
+      branchExists: true,
+      planHasChanges: false,
+      openPulls: [],
+      targetBranch,
+      aheadBy: 2,
+      changedFiles: [
+        { filename: '.github/workflows/risk-gate.yml' },
+        { filename: '.github/governance/policy.json' },
+      ],
+      tierName: 'standard',
+      tier,
+      pinAtLeastMin: true,
+      targetPinAtLeastMin: false,
+    }),
+    null,
+  );
 
   assert.equal(
     planExistingBranchRecovery({
@@ -232,6 +272,8 @@ test('planExistingBranchRecovery recovers unopened train branch ahead of base', 
       changedFiles: [{ filename: '.github/workflows/risk-gate.yml' }],
       tierName: 'standard',
       tier,
+      pinAtLeastMin: true,
+      targetPinAtLeastMin: true,
     }),
     null,
   );
@@ -245,7 +287,31 @@ test('planExistingBranchRecovery recovers unopened train branch ahead of base', 
       changedFiles: [{ filename: '.github/workflows/risk-gate.yml' }],
       tierName: 'standard',
       tier,
+      pinAtLeastMin: true,
+      targetPinAtLeastMin: true,
     }),
     null,
   );
+});
+
+test('replacePrGovernanceUses rewrites only targeted uses lines without corrupting other refs', async () => {
+  const { replacePrGovernanceUses } = await load();
+  const sample = [
+    'on:',
+    '  push:',
+    '    branches: [main]',
+    'jobs:',
+    '  gate:',
+    '    uses: CodeGovernanceLab/PrGovernance/.github/workflows/risk-gate.yml@main # pin',
+    '  other:',
+    '    steps:',
+    '      - run: echo "branch is main"',
+    '      - uses: actions/checkout@main',
+  ].join('\n');
+  const { refs, nextContent } = replacePrGovernanceUses(sample, NEW_SHA);
+  assert.deepEqual(refs, ['main']);
+  assert.match(nextContent, new RegExp(`risk-gate\\.yml@${NEW_SHA} # pin`));
+  assert.match(nextContent, /branches: \[main\]/);
+  assert.match(nextContent, /echo "branch is main"/);
+  assert.match(nextContent, /actions\/checkout@main/);
 });

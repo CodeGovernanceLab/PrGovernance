@@ -30,6 +30,18 @@ export const ACTION = 'CodeGovernanceLab/PrGovernance';
 export const POLICY_PATH = '.github/governance/policy.json';
 export const RISK_GATE_PATH = '.github/workflows/risk-gate.yml';
 const SHA_RE = /^[a-f0-9]{40}$/;
+const USES_PRG_LINE_RE = /^(\s*(?:-\s*)?uses:\s*['"]?CodeGovernanceLab\/PrGovernance(?:\/[^\s@'"]*)?@)([^\s'"#]+)(['"]?(?:\s*#.*)?)$/;
+
+export function replacePrGovernanceUses(content, targetSha) {
+  const replacedRefs = [];
+  const nextLines = String(content || '').split('\n').map(line => {
+    const m = USES_PRG_LINE_RE.exec(line);
+    if (!m || m[2] === targetSha) return line;
+    replacedRefs.push(m[2]);
+    return `${m[1]}${targetSha}${m[3]}`;
+  });
+  return { refs: replacedRefs, nextContent: nextLines.join('\n') };
+}
 
 export function trainBranchName(sha) {
   return `chore/pr-governance-train-${String(sha || '').slice(0, 8)}`;
@@ -77,9 +89,8 @@ export function planRepoReleaseTrain({
 }) {
   const pinUpdates = [];
   for (const wf of workflows) {
-    const refs = replacementRefs(wf.content, targetSha);
+    const { refs, nextContent } = replacePrGovernanceUses(wf.content, targetSha);
     if (!refs.length) continue;
-    const nextContent = refs.reduce((text, ref) => text.split(ref).join(targetSha), wf.content);
     pinUpdates.push({
       path: wf.path,
       blobSha: wf.blobSha || null,
@@ -125,6 +136,8 @@ export function planExistingBranchRecovery({
   changedFiles = [],
   tierName = null,
   tier = null,
+  pinAtLeastMin = false,
+  targetPinAtLeastMin = false,
 }) {
   if (!branchExists || planHasChanges) return null;
   const existingPr = (Array.isArray(openPulls) ? openPulls : []).find(
@@ -140,6 +153,9 @@ export function planExistingBranchRecovery({
     .filter(path => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path))
     .map(path => ({ path, blobSha: null, refs: [], nextContent: '' }));
   const policyChanged = paths.includes(POLICY_PATH);
+  if (policyChanged && !(pinAtLeastMin && targetPinAtLeastMin)) {
+    return null;
+  }
   const policyUpdate = policyChanged && tierName && tier
     ? { path: POLICY_PATH, blobSha: null, tierName, tier, nextContent: '' }
     : null;
@@ -448,6 +464,8 @@ function main(argv) {
             changedFiles: branchCmp?.files || [],
             tierName,
             tier,
+            pinAtLeastMin,
+            targetPinAtLeastMin,
           });
           if (recoveryPlan) {
             const rParts = [];
