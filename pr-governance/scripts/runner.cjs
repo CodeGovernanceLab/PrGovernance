@@ -1,7 +1,7 @@
 'use strict';
 
 const gate = require('./gate.cjs');
-const { collectCarriedOwnerApproval } = require('./carry_forward.cjs');
+const { collectCarriedOwnerApproval, isBaseAncestor } = require('./carry_forward.cjs');
 
 // GitHub reports the status author without the bot suffix used in comment
 // payloads, so every identity comparison normalises it.
@@ -268,6 +268,32 @@ async function withUnprivilegedWorkflows(github, repo, pr, files, declared) {
   return { files: [], ...declared, action_files: [...(declared?.action_files || []), ...found].sort() };
 }
 
+async function collectDependabotBaseMerges(github, repo, pr, commits, gateApi) {
+  if (pr?.user?.login !== 'dependabot[bot]') return null;
+  if (!Array.isArray(commits) || !commits.length || commits.length >= 250) return null;
+  const baseSha = pr.base?.sha;
+  if (!gateApi.isSha(baseSha)) return null;
+  const mergesOrNonDep = commits.filter(commit => gateApi.isMergeCommit(commit) || !gateApi.isVerifiedDependabotCommit(commit));
+  if (!mergesOrNonDep.length) return null;
+  const prCommitShas = new Set(commits.map(c => c?.sha).filter(gateApi.isSha));
+  const verified = [];
+  try {
+    for (const commit of mergesOrNonDep) {
+      if (!gateApi.isSha(commit?.sha)) return null;
+      if (commit.committer?.login !== 'web-flow' || commit.commit?.verification?.verified !== true) return null;
+      const parents = Array.isArray(commit.parents) ? commit.parents.map(p => p?.sha) : [];
+      if (parents.length !== 2 || !gateApi.isSha(parents[0]) || !gateApi.isSha(parents[1])) return null;
+      if (!prCommitShas.has(parents[0])) return null;
+      if (!await isBaseAncestor(github, repo, parents[1], baseSha, gateApi.isSha)) return null;
+      verified.push({ sha: commit.sha, parents, base_sha: baseSha, base_ancestor: true });
+    }
+    verified.sort((left, right) => (left.sha < right.sha ? -1 : left.sha > right.sha ? 1 : 0));
+    return verified;
+  } catch {
+    return null;
+  }
+}
+
 async function collect(github, context, number, policyCommit) {
   const repo = context.repo;
   const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: number });
@@ -285,10 +311,13 @@ async function collect(github, context, number, policyCommit) {
   const effectiveDependabotPolicy = await withUnprivilegedWorkflows(github, repo, pr, files, dependabotPolicy);
   const carriedOwnerApproval = await collectCarriedOwnerApproval(
     github, repo, pr, completedFiles, commits, timeline, statuses, gate);
+  const dependabotBaseMerges = await collectDependabotBaseMerges(github, repo, pr, commits, gate);
   return {
     repository: `${repo.owner}/${repo.repo}`, policyCommit, pr, files: completedFiles,
     commits, comments, timeline, statuses, threads, dependabotPolicy: effectiveDependabotPolicy,
-    ...(carriedOwnerApproval ? { carriedOwnerApproval } : {}), complete: true,
+    ...(carriedOwnerApproval ? { carriedOwnerApproval } : {}),
+    ...(dependabotBaseMerges ? { dependabotBaseMerges } : {}),
+    complete: true,
   };
 }
 
@@ -318,6 +347,7 @@ function snapshotVersion(snapshot) {
       author: commit.author?.login ?? null,
       committer: commit.committer?.login ?? null,
       verified: commit.commit?.verification?.verified === true,
+      parents: Array.isArray(commit.parents) ? commit.parents.length : 0,
     })),
     comments: (snapshot.comments || []).map(gate.stableComment),
     threads: (snapshot.threads || []).map(gate.stableThread),
@@ -327,6 +357,7 @@ function snapshotVersion(snapshot) {
       .map(status => ({ context: status.context, state: status.state, description: status.description }))
       .sort((left, right) => (left.description < right.description ? -1 : 1)),
     carried_owner_approval: snapshot.carriedOwnerApproval || null,
+    dependabot_base_merges: snapshot.dependabotBaseMerges || null,
     dependabot_policy: snapshot.dependabotPolicy,
   });
 }

@@ -616,20 +616,279 @@ test('a verified governance action repin is not high risk in any workflow', () =
   assert.equal(evaluate(build(other)).tier, 'R2');
 });
 
-test('Dependabot template exemption follows the policy flag', () => {
-  const commits = [{ author: { login: 'dependabot[bot]' }, committer: { login: 'web-flow' },
+test('Dependabot template exemption requires manifest/lockfile changes even when policy flag is true', () => {
+  const depSha = '1'.repeat(40);
+  const commits = [{ sha: depSha, author: { login: 'dependabot[bot]' }, committer: { login: 'web-flow' },
+    parents: [{ sha: 'b'.repeat(40) }],
     commit: { verification: { verified: true } } }];
-  const build = flag => {
-    const f = fixture({ commits, body: 'Automated dependency bump.', policy: policy => {
+  const build = (flag, path = 'src/view.js') => {
+    const f = fixture({ path, commits, body: 'Automated dependency bump.', policy: policy => {
       policy.dependabot_template_exemption = flag;
     } });
     f.snapshot.pr.user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' };
     return receiptMarker(f);
   };
-  assert.equal(evaluate(build(true)).template.exempt, true);
-  assert.equal(evaluate(build(true)).allowed, true);
-  assert.equal(evaluate(build(false)).template.ok, false);
-  assert.equal(evaluate(build(false)).allowed, false);
+  // Non-manifest file (src/view.js) must NEVER get template exemption under either path.
+  assert.equal(evaluate(build(true, 'src/view.js')).template.exempt, false);
+  assert.equal(evaluate(build(true, 'src/view.js')).template.ok, false);
+  assert.equal(evaluate(build(true, 'src/view.js')).allowed, false);
+  assert.equal(evaluate(build(false, 'src/view.js')).template.ok, false);
+  assert.equal(evaluate(build(false, 'src/view.js')).allowed, false);
+  // Dependency manifest/lockfile IS exempt.
+  assert.equal(evaluate(build(true, 'package-lock.json')).template.exempt, true);
+  assert.equal(evaluate(build(true, 'package-lock.json')).template.ok, true);
+});
+
+test('verified Dependabot manifest/lockfile PRs are exempt from pr-template with proven base-merge ancestry', () => {
+  const depSha = '1'.repeat(40);
+  const mergeSha = '2'.repeat(40);
+  const oldBaseSha = '3'.repeat(40);
+  const rogueSha = '4'.repeat(40);
+  const depCommit = {
+    sha: depSha,
+    author: { login: 'dependabot[bot]' },
+    committer: { login: 'web-flow' },
+    parents: [{ sha: oldBaseSha }],
+    commit: { message: 'chore: bump otpauth from 9.5.2 to 9.6.0', verification: { verified: true } },
+  };
+  const directBaseMerge = {
+    sha: mergeSha,
+    author: { login: 'agentops-coordinator[bot]' },
+    committer: { login: 'web-flow' },
+    parents: [{ sha: depSha }, { sha: 'b'.repeat(40) }],
+    commit: { message: "Merge branch 'main' into dependabot/npm_and_yarn/otpauth-9.6.0", verification: { verified: true } },
+  };
+  const ancestorBaseMerge = {
+    sha: mergeSha,
+    author: { login: 'agentops-coordinator[bot]' },
+    committer: { login: 'web-flow' },
+    parents: [{ sha: depSha }, { sha: oldBaseSha }],
+    commit: { message: "Merge branch 'main' into dependabot/npm_and_yarn/otpauth-9.6.0", verification: { verified: true } },
+  };
+  const makeFile = filename => ({
+    filename,
+    status: 'modified',
+    sha: 'd'.repeat(40),
+    additions: 1,
+    deletions: 1,
+    patch: '@@ -1 +1 @@\n-old\n+new',
+  });
+  const build = ({
+    files,
+    commits,
+    user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' },
+    flag = false,
+    withReceipt = true,
+    dependabotBaseMerges = null,
+    policyMutate = null,
+  }) => {
+    const f = fixture({
+      files,
+      commits,
+      body: 'Bumps [otpauth](https://github.com/hectorm/otpauth) from 9.5.2 to 9.6.0.',
+      policy: policy => {
+        policy.dependabot_template_exemption = flag;
+        if (policyMutate) policyMutate(policy);
+      },
+    });
+    f.snapshot.pr.user = user;
+    if (dependabotBaseMerges) f.snapshot.dependabotBaseMerges = dependabotBaseMerges;
+    return withReceipt ? receiptMarker(f) : f;
+  };
+
+  // 1. Pure verified Dependabot manifest/lockfile PR -> template exempt even with dependabot_template_exemption: false,
+  //    while R2 path protection STILL blocks when the manifest is in r2_paths and not cleared!
+  const pureR2 = evaluate(build({
+    files: [makeFile('package.json'), makeFile('package-lock.json')],
+    commits: [depCommit],
+    flag: false,
+    policyMutate: policy => { policy.r2_paths = [...policy.r2_paths, 'package.json']; },
+  }));
+  assert.equal(pureR2.dependabot.detected, true);
+  assert.equal(pureR2.dependabot.manifest_template_exempt, true);
+  assert.equal(pureR2.template.ok, true);
+  assert.equal(pureR2.template.exempt, true);
+  assert.equal(pureR2.statuses.find(s => s.context === 'pr-template').state, 'success');
+  assert.equal(pureR2.tier, 'R2');
+  assert.equal(pureR2.allowed, false);
+  assert.equal(pureR2.reason, 'clearing_label_required');
+  assert.equal(pureR2.statuses.find(s => s.context === 'risk-gate').state, 'failure');
+
+  // 1b. Declared manifest with patch update passes end-to-end; missing required AI review STILL blocks.
+  const r1LockFixture = build({
+    files: [makeFile('requirements-dev.txt')],
+    commits: [{
+      ...depCommit,
+      commit: {
+        message: 'chore: bump pytest from 8.3.1 to 8.3.2\n\n---\nupdated-dependencies:\n- dependency-name: pytest\n  update-type: version-update:semver-patch\n...',
+        verification: { verified: true },
+      },
+    }],
+    flag: false,
+  });
+  r1LockFixture.snapshot.dependabotPolicy = { files: ['requirements-dev.txt'], action_files: [] };
+  const r1Lock = evaluate(r1LockFixture);
+  assert.equal(r1Lock.template.exempt, true);
+  assert.equal(r1Lock.allowed, true);
+
+  const missingReview = evaluate(build({
+    files: [makeFile('package-lock.json')],
+    commits: [depCommit, directBaseMerge],
+    flag: true,
+    withReceipt: false,
+    policyMutate: policy => { policy.require_clearing_label_on_r2 = false; },
+  }));
+  assert.equal(missingReview.template.ok, true);
+  assert.equal(missingReview.template.exempt, true);
+  assert.equal(missingReview.allowed, false);
+  assert.equal(missingReview.review.state, 'pending');
+  assert.equal(missingReview.statuses.find(s => s.context === 'ai-review').state, 'pending');
+  assert.equal(missingReview.statuses.find(s => s.context === 'risk-gate').state, 'pending');
+
+  // 2. Verified Dependabot manifest/lockfile PR with proven web-flow base-merge commit (direct base.sha OR runner ancestry proof)
+  //    stays template exempt while strict dependabot.detected stays false.
+  const updatedDirect = evaluate(build({
+    files: [makeFile('services/api/pyproject.toml'), makeFile('services/api/uv.lock')],
+    commits: [depCommit, directBaseMerge],
+    flag: true,
+  }));
+  assert.equal(updatedDirect.dependabot.detected, false);
+  assert.equal(updatedDirect.dependabot.manifest_template_exempt, true);
+  assert.equal(updatedDirect.template.ok, true);
+  assert.equal(updatedDirect.template.exempt, true);
+
+  const updatedProven = evaluate(build({
+    files: [makeFile('services/api/pyproject.toml'), makeFile('services/api/uv.lock')],
+    commits: [depCommit, ancestorBaseMerge],
+    flag: true,
+    dependabotBaseMerges: [{ sha: mergeSha, parents: [depSha, oldBaseSha], base_sha: 'b'.repeat(40), base_ancestor: true }],
+  }));
+  assert.equal(updatedProven.dependabot.manifest_template_exempt, true);
+  assert.equal(updatedProven.template.ok, true);
+
+  // 3. Merge-source authenticity & unsigned merge regressions (fail closed).
+  const missingAncestryProof = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [depCommit, ancestorBaseMerge],
+    flag: true,
+  }));
+  assert.equal(missingAncestryProof.dependabot.manifest_template_exempt, false);
+  assert.equal(missingAncestryProof.template.ok, false);
+
+  const spoofedMergeSource = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [
+      depCommit,
+      { ...ancestorBaseMerge, parents: [{ sha: depSha }, { sha: rogueSha }] },
+    ],
+    flag: true,
+    dependabotBaseMerges: [{ sha: mergeSha, parents: [depSha, oldBaseSha], base_sha: 'b'.repeat(40), base_ancestor: true }],
+  }));
+  assert.equal(spoofedMergeSource.dependabot.manifest_template_exempt, false);
+  assert.equal(spoofedMergeSource.template.ok, false);
+
+  const unsignedMerge = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [
+      depCommit,
+      { ...directBaseMerge, commit: { ...directBaseMerge.commit, verification: { verified: false } } },
+    ],
+    flag: true,
+    dependabotBaseMerges: [{ sha: mergeSha, parents: [depSha, 'b'.repeat(40)], base_sha: 'b'.repeat(40), base_ancestor: true }],
+  }));
+  assert.equal(unsignedMerge.dependabot.manifest_template_exempt, false);
+  assert.equal(unsignedMerge.template.ok, false);
+
+  // Verified dependabot[bot]-authored 2-parent merge commit MUST still pass ancestry check on BOTH exemption paths.
+  const depAuthoredMerge = {
+    sha: mergeSha,
+    author: { login: 'dependabot[bot]' },
+    committer: { login: 'web-flow' },
+    parents: [{ sha: depSha }, { sha: rogueSha }],
+    commit: { message: "Merge branch 'main' into dependabot/npm/x", verification: { verified: true } },
+  };
+  for (const flag of [false, true]) {
+    const depMergeMissingProof = evaluate(build({
+      files: [makeFile('package.json')],
+      commits: [depCommit, depAuthoredMerge],
+      flag,
+    }));
+    assert.equal(depMergeMissingProof.dependabot.detected, false);
+    assert.equal(depMergeMissingProof.dependabot.manifest_template_exempt, false);
+    assert.equal(depMergeMissingProof.dependabot.template_exempt, false);
+    assert.equal(depMergeMissingProof.template.ok, false);
+  }
+  const depMergeWithProof = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [depCommit, { ...depAuthoredMerge, parents: [{ sha: depSha }, { sha: oldBaseSha }] }],
+    flag: true,
+    dependabotBaseMerges: [{ sha: mergeSha, parents: [depSha, oldBaseSha], base_sha: 'b'.repeat(40), base_ancestor: true }],
+  }));
+  assert.equal(depMergeWithProof.dependabot.manifest_template_exempt, true);
+  assert.equal(depMergeWithProof.template.ok, true);
+
+  // Non-manifest file listed in dependabotPolicy.files must NEVER get template exemption on either path.
+  for (const flag of [false, true]) {
+    const managedNonManifest = build({
+      files: [makeFile('src/generated.py')],
+      commits: [depCommit],
+      flag,
+    });
+    managedNonManifest.snapshot.dependabotPolicy = { files: ['src/generated.py'], action_files: [] };
+    const res = evaluate(managedNonManifest);
+    assert.equal(res.dependabot.manifest_template_exempt, false);
+    assert.equal(res.dependabot.template_exempt, false);
+    assert.equal(res.template.ok, false);
+  }
+
+  // 4. Other negative cases: non-manifest files (even with flag: true!), non-Dependabot author, unverified commit, 1-parent commit, non-base merge.
+  const mixed = evaluate(build({
+    files: [makeFile('package.json'), makeFile('src/app.js')],
+    commits: [depCommit],
+    flag: true,
+  }));
+  assert.equal(mixed.dependabot.manifest_template_exempt, false);
+  assert.equal(mixed.template.ok, false);
+
+  const nonDepAuthor = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [depCommit],
+    user: { id: 7, login: 'someone', type: 'User' },
+  }));
+  assert.equal(nonDepAuthor.template.ok, false);
+
+  const unverified = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [{ ...depCommit, commit: { ...depCommit.commit, verification: { verified: false } } }],
+  }));
+  assert.equal(unverified.dependabot.manifest_template_exempt, false);
+  assert.equal(unverified.template.ok, false);
+
+  const extraCodeCommit = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [
+      depCommit,
+      {
+        sha: mergeSha,
+        author: { login: 'agentops-coordinator[bot]' },
+        committer: { login: 'web-flow' },
+        parents: [{ sha: depSha }],
+        commit: { message: 'chore: edit manifest', verification: { verified: true } },
+      },
+    ],
+  }));
+  assert.equal(extraCodeCommit.dependabot.manifest_template_exempt, false);
+  assert.equal(extraCodeCommit.template.ok, false);
+
+  const nonBaseMerge = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [
+      depCommit,
+      { ...directBaseMerge, commit: { message: "Merge branch 'feature/other' into dependabot/npm/x", verification: { verified: true } } },
+    ],
+  }));
+  assert.equal(nonBaseMerge.dependabot.manifest_template_exempt, false);
+  assert.equal(nonBaseMerge.template.ok, false);
 });
 
 test('a pull request author never influences the verdict outside Dependabot detection', () => {

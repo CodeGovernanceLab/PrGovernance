@@ -851,18 +851,67 @@ function dependabotUpdateType(commits) {
   return 'patch';
 }
 
+// Dependency manifests and lockfiles that Dependabot updates without executable code.
+const DEPENDABOT_MANIFEST_FILE_RE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:[-_.A-Za-z0-9]+)?\.txt|setup\.cfg|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|Podfile(?:\.lock)?|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|gradle\.lockfile|libs\.versions\.toml|pom\.xml|composer\.json|composer\.lock|pubspec\.yaml|pubspec\.lock|mix\.exs|mix\.lock|Directory\.Packages\.props|packages\.lock\.json|\.terraform\.lock\.hcl)$/i;
+
+function isDependencyManifestFile(filePath) {
+  const clean = String(filePath || '').trim().replace(/^\.\//, '');
+  if (!clean) return false;
+  return DEPENDABOT_MANIFEST_FILE_RE.test(clean);
+}
+
+function isMergeCommit(commit) {
+  return Array.isArray(commit?.parents) && commit.parents.length > 1;
+}
+
+function isVerifiedDependabotCommit(commit) {
+  return !isMergeCommit(commit)
+    && commit?.author?.login === DEPENDABOT
+    && commit?.committer?.login === 'web-flow'
+    && commit?.commit?.verification?.verified === true;
+}
+
+function isVerifiedDependabotBaseMerge(commit, ownerLogin, baseRef, baseSha, verifiedMergesBySha, prCommitShas) {
+  if (commit?.committer?.login !== 'web-flow') return false;
+  if (commit?.commit?.verification?.verified !== true) return false;
+  if (!isSha(commit?.sha) || !isSha(baseSha)) return false;
+  if (!Array.isArray(commit?.parents) || commit.parents.length !== 2) return false;
+  const [p0, p1] = commit.parents.map(p => p?.sha);
+  if (!isSha(p0) || !isSha(p1)) return false;
+  if (!prCommitShas || !prCommitShas.has(p0)) return false;
+  const author = String(commit?.author?.login || '');
+  const allowedAuthor = author === DEPENDABOT
+    || author.endsWith('[bot]')
+    || (ownerLogin && normalizeLogin(author) === normalizeLogin(ownerLogin));
+  if (!allowedAuthor) return false;
+  const firstLine = String(commit?.commit?.message || '').split(/\r?\n/)[0] || '';
+  const msgOk = baseRef
+    ? (firstLine.startsWith(`Merge branch '${baseRef}' into `) || firstLine === `Merge branch '${baseRef}'`)
+    : /^Merge branch '[^']+'(?: into .+)?$/.test(firstLine);
+  if (!msgOk) return false;
+  // Cryptographic merge-source check: second parent must be pr.base.sha itself
+  // or backed by verified base-ancestry evidence collected by runner.cjs.
+  if (p1 === baseSha) return true;
+  const proof = verifiedMergesBySha?.get(commit.sha);
+  return Boolean(
+    proof
+    && proof.base_ancestor === true
+    && proof.base_sha === baseSha
+    && Array.isArray(proof.parents)
+    && proof.parents.length === 2
+    && proof.parents[0] === p0
+    && proof.parents[1] === p1,
+  );
+}
+
 function dependabotEvidence(snapshot, policy) {
   const result = { detected: false, update_type: null, action_files: [], managed_files: [],
-    template_exempt: true === policy.dependabot_template_exemption };
+    template_exempt: false, manifest_template_exempt: false };
   if (snapshot.pr.user?.login !== DEPENDABOT) return result;
   const commits = snapshot.commits || [];
   // The commits API truncates at 250 entries; an incomplete history cannot prove
   // who wrote every commit in the head.
-  if (!commits.length || commits.length >= 250) return { ...result, template_exempt: false };
-  const verified = commits.every(commit => commit.author?.login === DEPENDABOT
-    && commit.committer?.login === 'web-flow'
-    && commit.commit?.verification?.verified === true);
-  if (!verified) return { ...result, template_exempt: false };
+  if (!commits.length || commits.length >= 250) return result;
   const policyFile = snapshot.dependabotPolicy;
   const actionFiles = Array.isArray(policyFile?.action_files)
     ? policyFile.action_files.filter(path => typeof path === 'string').sort()
@@ -872,9 +921,40 @@ function dependabotEvidence(snapshot, policy) {
   const managedFiles = Array.isArray(policyFile?.files)
     ? policyFile.files.filter(path => typeof path === 'string').sort()
     : [];
+  const files = Array.isArray(snapshot.files) ? snapshot.files : [];
+  const filesComplete = files.length > 0
+    && (snapshot.pr.changed_files == null || files.length === snapshot.pr.changed_files);
+  const manifestsOnly = filesComplete && files.every(file => {
+    if (!file || typeof file.filename !== 'string' || !file.filename) return false;
+    if (!isDependencyManifestFile(file.filename)) return false;
+    if (file.previous_filename && !isDependencyManifestFile(file.previous_filename)) return false;
+    return true;
+  });
+  const verified = commits.every(isVerifiedDependabotCommit);
+  const hasDependabotCommit = commits.some(isVerifiedDependabotCommit);
+  const baseSha = snapshot.pr.base?.sha;
+  const prCommitShas = new Set(commits.map(c => c?.sha).filter(isSha));
+  const verifiedMergesBySha = new Map(
+    (Array.isArray(snapshot.dependabotBaseMerges) ? snapshot.dependabotBaseMerges : [])
+      .filter(entry => entry && isSha(entry.sha))
+      .map(entry => [entry.sha, entry]),
+  );
+  const verifiedOrBaseMerge = hasDependabotCommit && commits.every(commit => (
+    isMergeCommit(commit)
+      ? isVerifiedDependabotBaseMerge(
+        commit, policy.owner?.login, snapshot.pr.base?.ref, baseSha, verifiedMergesBySha, prCommitShas,
+      )
+      : isVerifiedDependabotCommit(commit)
+  ));
+  const manifestTemplateExempt = verifiedOrBaseMerge && manifestsOnly;
+  const policyTemplateExempt = verified && verifiedOrBaseMerge && manifestsOnly && policy.dependabot_template_exemption === true;
+  if (!verified) {
+    return { ...result, action_files: actionFiles, managed_files: managedFiles,
+      template_exempt: false, manifest_template_exempt: manifestTemplateExempt };
+  }
   return { detected: true, update_type: dependabotUpdateType(commits),
     action_files: actionFiles, managed_files: managedFiles,
-    template_exempt: result.template_exempt };
+    template_exempt: policyTemplateExempt, manifest_template_exempt: manifestTemplateExempt };
 }
 
 const filesFingerprint = files => carryForward.filesFingerprint(files, { isSha, digest });
@@ -903,7 +983,8 @@ function labelEvidence(snapshot, policy) {
 }
 
 function templateVerdict(snapshot, policy, dependabot) {
-  if (dependabot?.detected && policy.dependabot_template_exemption === true) {
+  if (dependabot?.manifest_template_exempt === true
+    || (dependabot?.detected && dependabot?.template_exempt === true && policy.dependabot_template_exemption === true)) {
     return { ok: true, exempt: true, state: 'success', description: 'Automated dependency update: template not required' };
   }
   const ok = completeTemplate(snapshot.pr.body);
@@ -1117,6 +1198,6 @@ module.exports = {
   validatePolicy, reviewerChain, validateReviewer, reviewersFromEnv, reviewerFromEnv, resolveReviewerPolicy,
   pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
-  reviewerEvidence, dependabotEvidence, labelEvidence, filesFingerprint, templateVerdict, evaluate,
+  reviewerEvidence, dependabotEvidence, isDependencyManifestFile, isMergeCommit, isVerifiedDependabotCommit, labelEvidence, filesFingerprint, templateVerdict, evaluate,
   isBaseDriftRelevant, unprivilegedWorkflow,
 };

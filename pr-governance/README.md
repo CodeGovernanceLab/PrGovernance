@@ -12,7 +12,10 @@ wrote a pull request.
 A pull request may merge when all of these hold:
 
 - `pr-template` — the body fills the AI assistance, what changed and how
-  verified sections.
+  verified sections. Verified `dependabot[bot]` pull requests that modify only
+  dependency manifests or lockfiles (including when updated via verified
+  `web-flow` base-branch merge commits) are exempt from the template body
+  requirement.
 - `ai-review` reports feedback from configured reviewers. The default
   `ai_review` policy is `advisory`: the status succeeds even with findings or a
   missing receipt, and never blocks merges. Set `"ai_review": "required"` to
