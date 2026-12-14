@@ -1,0 +1,52 @@
+name: Weekly Release Train
+
+on:
+  schedule:
+    - cron: '30 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Target 40-char PrGovernance main SHA (defaults to current commit)'
+        required: false
+        default: ''
+        type: string
+      org:
+        description: 'Optional GitHub owner/org filter'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Preview pending combined pin+policy updates without opening PRs'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  release-train:
+    name: Weekly pin and policy release train
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run combined release train
+        env:
+          GH_TOKEN: ${{ secrets.ORG_AUDIT_TOKEN || github.token }}
+          INPUT_SHA: ${{ inputs.sha || github.sha }}
+          INPUT_ORG: ${{ inputs.org || '' }}
+          INPUT_DRY_RUN: ${{ github.event_name == 'schedule' && 'true' || inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(--sha "$INPUT_SHA")
+          if [ "$INPUT_DRY_RUN" != "false" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "$INPUT_ORG" ]; then
+            args+=(--org "$INPUT_ORG")
+          fi
+          node scripts/sync-release-train.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
