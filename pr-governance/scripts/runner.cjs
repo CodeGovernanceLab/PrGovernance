@@ -318,6 +318,7 @@ function snapshotVersion(snapshot) {
       author: commit.author?.login ?? null,
       committer: commit.committer?.login ?? null,
       verified: commit.commit?.verification?.verified === true,
+      parents: Array.isArray(commit.parents) ? commit.parents.length : 0,
     })),
     comments: (snapshot.comments || []).map(gate.stableComment),
     threads: (snapshot.threads || []).map(gate.stableThread),

@@ -632,6 +632,128 @@ test('Dependabot template exemption follows the policy flag', () => {
   assert.equal(evaluate(build(false)).allowed, false);
 });
 
+test('verified Dependabot manifest/lockfile PRs are exempt from pr-template even with base-merge commits', () => {
+  const depCommit = {
+    author: { login: 'dependabot[bot]' },
+    committer: { login: 'web-flow' },
+    parents: [{ sha: '1'.repeat(40) }],
+    commit: { message: 'chore: bump otpauth from 9.5.2 to 9.6.0', verification: { verified: true } },
+  };
+  const baseMerge = {
+    author: { login: 'agentops-coordinator[bot]' },
+    committer: { login: 'web-flow' },
+    parents: [{ sha: '2'.repeat(40) }, { sha: 'b'.repeat(40) }],
+    commit: { message: "Merge branch 'main' into dependabot/npm_and_yarn/otpauth-9.6.0", verification: { verified: true } },
+  };
+  const makeFile = filename => ({
+    filename,
+    status: 'modified',
+    sha: 'd'.repeat(40),
+    additions: 1,
+    deletions: 1,
+    patch: '@@ -1 +1 @@\n-old\n+new',
+  });
+  const build = ({ files, commits, user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' }, flag = false }) => {
+    const f = fixture({
+      files,
+      commits,
+      body: 'Bumps [otpauth](https://github.com/hectorm/otpauth) from 9.5.2 to 9.6.0.',
+      policy: policy => { policy.dependabot_template_exemption = flag; },
+    });
+    f.snapshot.pr.user = user;
+    return receiptMarker(f);
+  };
+
+  // 1. Pure verified Dependabot manifest/lockfile PR -> template exempt even with dependabot_template_exemption: false,
+  //    while R2 path protection remains intact unless declared in dependabotPolicy.files or cleared.
+  const pure = evaluate(build({
+    files: [makeFile('package.json'), makeFile('package-lock.json')],
+    commits: [depCommit],
+    flag: false,
+  }));
+  assert.equal(pure.dependabot.detected, true);
+  assert.equal(pure.dependabot.manifest_template_exempt, true);
+  assert.equal(pure.template.ok, true);
+  assert.equal(pure.template.exempt, true);
+  assert.equal(pure.statuses.find(s => s.context === 'pr-template').state, 'success');
+  assert.notEqual(pure.reason, 'pr_template_incomplete');
+
+  const r1LockFixture = build({
+    files: [makeFile('requirements-dev.txt')],
+    commits: [{
+      ...depCommit,
+      commit: {
+        message: 'chore: bump pytest from 8.3.1 to 8.3.2\n\n---\nupdated-dependencies:\n- dependency-name: pytest\n  update-type: version-update:semver-patch\n...',
+        verification: { verified: true },
+      },
+    }],
+    flag: false,
+  });
+  r1LockFixture.snapshot.dependabotPolicy = { files: ['requirements-dev.txt'], action_files: [] };
+  const r1Lock = evaluate(r1LockFixture);
+  assert.equal(r1Lock.template.exempt, true);
+  assert.equal(r1Lock.allowed, true);
+
+  // 2. Verified Dependabot manifest/lockfile PR with verified web-flow base-merge commit -> still template exempt,
+  //    while strict dependabot.detected stays false so risk-tiering/review rules are never weakened.
+  const updated = evaluate(build({
+    files: [makeFile('services/api/pyproject.toml'), makeFile('services/api/uv.lock')],
+    commits: [depCommit, baseMerge],
+    flag: true,
+  }));
+  assert.equal(updated.dependabot.detected, false);
+  assert.equal(updated.dependabot.manifest_template_exempt, true);
+  assert.equal(updated.template.ok, true);
+  assert.equal(updated.template.exempt, true);
+
+  // 3. Negative cases: non-manifest files, non-Dependabot author, unverified commit, 1-parent commit, or non-base merge.
+  const mixed = evaluate(build({
+    files: [makeFile('package.json'), makeFile('src/app.js')],
+    commits: [depCommit],
+  }));
+  assert.equal(mixed.dependabot.manifest_template_exempt, false);
+  assert.equal(mixed.template.ok, false);
+
+  const nonDepAuthor = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [depCommit],
+    user: { id: 7, login: 'someone', type: 'User' },
+  }));
+  assert.equal(nonDepAuthor.template.ok, false);
+
+  const unverified = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [{ ...depCommit, commit: { ...depCommit.commit, verification: { verified: false } } }],
+  }));
+  assert.equal(unverified.dependabot.manifest_template_exempt, false);
+  assert.equal(unverified.template.ok, false);
+
+  const extraCodeCommit = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [
+      depCommit,
+      {
+        author: { login: 'agentops-coordinator[bot]' },
+        committer: { login: 'web-flow' },
+        parents: [{ sha: '2'.repeat(40) }],
+        commit: { message: 'chore: edit manifest', verification: { verified: true } },
+      },
+    ],
+  }));
+  assert.equal(extraCodeCommit.dependabot.manifest_template_exempt, false);
+  assert.equal(extraCodeCommit.template.ok, false);
+
+  const nonBaseMerge = evaluate(build({
+    files: [makeFile('package.json')],
+    commits: [
+      depCommit,
+      { ...baseMerge, commit: { message: "Merge branch 'feature/other' into dependabot/npm/x", verification: { verified: true } } },
+    ],
+  }));
+  assert.equal(nonBaseMerge.dependabot.manifest_template_exempt, false);
+  assert.equal(nonBaseMerge.template.ok, false);
+});
+
 test('a pull request author never influences the verdict outside Dependabot detection', () => {
   for (const login of ['author', 'agent', 'someone-else']) {
     const f = receiptMarker(fixture({ path: 'config/app.json' }));
