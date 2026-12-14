@@ -175,21 +175,26 @@ trusted copy.
   discipline plus the publication audit, not enforcement.
 - The audit scans the current tree, not history. A credential removed from a
   file is still in the objects; rotate it if it ever appears in a finding.
-- Review before merge still applies: open a pull request, run `audit` from the
-  installed copy on the branch, and merge through `"$hooks/merge_gate.py"`
-  only after it passes. By default (`"codex_required": true`), `merge_gate.py`
-  strictly requires a Codex receipt (`codex-review-receipt:v1`,
+- Review before merge for the local private-repository track: open a pull
+  request, run `audit` from the installed copy on the branch, and merge through
+  `"$hooks/merge_gate.py"` only after it passes. Unlike the public GitHub Action
+  (which defaults to advisory AI review), `local/merge_gate.py` defaults to
+  `"codex_required": true`, requiring a Codex receipt (`codex-review-receipt:v1`,
   `codex-review-state:v1`, or `ai-review-receipt:v1` authored by
-  `chatgpt-codex-connector[bot]`). All three receipt formats require explicit
-  `status == "completed"` (native bare `<!-- codex-review-receipt:v1 -->` prose
-  markers without JSON payload are skipped). Setting `"codex_required": false` with
-  `"ai_review_providers": ["codex", "claude", "cursor"]` in
-  `governance/policy.json` opts into single-AI-receipt review across the listed
-  providers (`chatgpt-codex-connector[bot]`, `claude[bot]`, or `cursor[bot]`)
-  with author-matched `ai-review-receipt:v1`, explicit complete coverage on
-  receipt markers, and no unresolved blocking findings on the current head
-  (default `blocking_severity` is `P2`: `P0`/`CRITICAL`, `P1`/`HIGH`, and
-  `P2`/`MEDIUM` block; `P3`/`LOW` stays advisory).
+  `chatgpt-codex-connector[bot]`) on non-fast-path T1/T2 pull requests. All
+  three receipt formats require explicit `status == "completed"` (native bare
+  `<!-- codex-review-receipt:v1 -->` prose markers without JSON payload are
+  skipped). Setting `"codex_required": false` with `"ai_review_providers": []`
+  (or omitting `ai_review_providers`) skips local AI-receipt gating; setting
+  `"codex_required": false` with active providers in `"ai_review_providers"`
+  (such as `["codex", "claude", "deepseek", "opencode", "gemini"]`) accepts
+  single-AI receipts from the corresponding trusted bot identities with
+  author-matched `ai-review-receipt:v1`, explicit complete coverage on receipt
+  markers, and no unresolved blocking findings on the current head (default
+  `blocking_severity` is `P2`: `P0`/`CRITICAL`, `P1`/`HIGH`, and `P2`/`MEDIUM`
+  block; `P3`/`LOW` stays advisory). (`"cursor"` / `cursor[bot]` is retired and
+  kept in `merge_gate.py` only for backwards compatibility; do not configure it
+  for new repositories.)
 - If `governance/policy.json` is not on the repository default branch yet,
   `merge_gate.py --pr <number>` refuses instead of falling back to the pull
   request head. Pass an out-of-band trusted `--policy-file <path>` (outside the

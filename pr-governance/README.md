@@ -1,13 +1,10 @@
 # Organization PR governance
 
-One action and four caller workflows shared by every public repository in the
-organization. AI review asks for Claude according to `CLAUDE_REVIEW_ENABLED`.
-`CODEX_REVIEW_ENABLED` is ignored: Codex is not a routed reviewer.
-
-An empty value leaves Claude off. When Claude is false, or it reports a quota
-limit on this head and no other subscription reviewer is on, the workflow posts
-`GOVERNANCE_API_REVIEW_MENTION` so the DeepSeek reviewer starts. Cursor and
-Bugbot are not requested. No workflow identifies or depends on the agent that
+One composite action and its caller workflow templates shared by governed public
+repositories across the organizations. AI review defaults to `advisory`
+(`policy.default.json`): findings and missing receipts are reported on the
+`ai-review` status without blocking merges unless a repository explicitly sets
+`"ai_review": "required"`. No workflow identifies or depends on the agent that
 wrote a pull request.
 
 ## What is enforced
@@ -17,10 +14,14 @@ A pull request may merge when all of these hold:
 - `pr-template` — the body fills the AI assistance, what changed and how
   verified sections.
 - `ai-review` reports feedback from configured reviewers. The default
-  `ai_review` policy is `advisory`. Set it to `required` to keep v3.6.0 behavior.
-  Supported markers include `ai-review-receipt:v1`, `codex-review-receipt:v1`
-  and `codex-review-state:v1`.
-- `risk-gate` checks path risk and clearing labels bound to the current head.
+  `ai_review` policy is `advisory`: the status succeeds even with findings or a
+  missing receipt, and never blocks merges. Set `"ai_review": "required"` to
+  enforce current-head receipts, severity thresholds, and unresolved reviewer
+  threads (v3.6.0 behavior). Supported markers include `ai-review-receipt:v1`,
+  `codex-review-receipt:v1` and `codex-review-state:v1`.
+- `risk-gate` checks template completion, relevant base freshness, path risk,
+  and head-bound clearing labels (`owner-approved` or `agent-approved`) per
+  policy.
 - `Gitleaks` — no credential in the commits the pull request adds.
 - Repository-specific checks (`test`, `Documentation check`, `Repository
   hygiene`, `Commit message convention`, …) stay in each repository.
@@ -81,24 +82,67 @@ A repin of `CodeGovernanceLab/PrGovernance` itself is R1 in any workflow: the ga
 be upgraded through a label the gated version refuses to grant. Everything else
 a dependency bot touches keeps its normal tier.
 
+### Clearing labels, `owner_approval_paths`, and Autoland
+
+R0 and R1 pull requests do not require a clearing label. R2 pull requests require
+a head-bound clearing label (`owner-approved` or `agent-approved`) unless
+`require_clearing_label_on_r2` is `false`.
+
+- **`owner-approved`** (owner only; agents must never add or remove it) clears
+  any R2 pull request. A head-bound `owner-approved` label also carries forward
+  across up to 10 verified bot or `web-flow` base-branch merges when the PR's
+  changed file set and blob SHAs remain bit-for-bit identical and no force-push
+  or base-ref change occurred after labeling (`scripts/carry_forward.cjs`).
+- **`agent-approved`** (applied by an authorized actor with write permission,
+  such as Coordinator Autoland after CI passes) clears R2 pull requests that do
+  not require `owner-approved`.
+- **`require_owner_approval_on_r2` + `owner_approval_paths`**:
+  - When `require_owner_approval_on_r2` is `true` and `owner_approval_paths` is
+    configured (an array of narrow trust-root paths), **only** changes touching
+    `owner_approval_paths` or mandatory core redlines require `owner-approved`:
+    `.github/workflows/`, `.github/governance/`, `pr-governance/`, `governance/`,
+    `CODEOWNERS`, non-example `.env*`, secret/IaC files (`.tf`, `.tfvars`,
+    `.pem`, `.key`, `.p12`, `.pfx`), or added test-skip directives in test files.
+  - All other R2 changes — including ordinary business code and funds-path code
+    outside `owner_approval_paths` — clear with `agent-approved` after CI passes
+    and do not require Owner approval at the risk gate.
+  - When `require_owner_approval_on_r2` is `true` without `owner_approval_paths`,
+    every R2 pull request requires `owner-approved`.
+- **Autoland interaction**: Coordinator Autoland evaluates open pull requests
+  immediately when the webhook router dispatches PR, review-comment, or CI
+  events (with a periodic router-cron reconcile fallback). After CI is green on a
+  compliant non-redline R2 PR, Autoland adds `agent-approved` and merges; PRs
+  hitting owner redlines or RED-tier rules escalate to the Owner instead.
+
 ## AI review
 
-With `ai_review` omitted or set to `advisory`, review requests continue. The
-`ai-review` status succeeds even with P0 findings or open reviewer threads.
-It reports `no receipt (advisory)` until a trusted reviewer supplies a complete,
-current, unexpired receipt.
+With `ai_review` omitted or set to `advisory` (default), `ai-review` always
+succeeds — even with `P0` findings, open reviewer threads, or no receipt — and
+never blocks merges or triggers fix loops. It reports `no receipt (advisory)`
+until a configured reviewer supplies a complete, current, unexpired receipt, and
+otherwise reports the finding count and highest severity (or `0 findings (advisory)`).
 
 For each reviewer the newest marker counts. The status sums unresolved findings and shows the highest known severity across
 usable receipts. A positive flag without a count or list counts as one.
 
-Human threads remain outside this evaluator. GitHub conversation resolution
-rules still apply.
+Human review threads remain outside this evaluator. Unresolved reviewer threads
+block only in `"ai_review": "required"` mode when `block_unresolved_threads` is
+not `false`; repositories managed by Autoland disable GitHub's conversation
+resolution branch rule because review tracking uses head-bound receipts.
 
-Template, base freshness, CI, secret scanning and path classification still
-apply in both modes. R2 normally needs a clearing label. With
-`require_owner_approval_on_r2` enabled, only `owner-approved` clears the
-applicable paths, including mandatory redlines. Existing path scopes and
-clearing exemptions still apply.
+Template, relevant base freshness, CI, secret scanning, path classification, and
+clearing-label rules still apply in both `advisory` and `required` modes.
+
+### Optional review-request nudge (`mode: nudge`)
+
+Repositories that rely on automatic GitHub App reviews (such as the Codex
+connector) do not need `templates/review-nudge.yml`, and `scripts/init_repo.py`
+no longer scaffolds it. If a repository explicitly installs `review-nudge.yml`,
+`scripts/nudge.cjs` routes optional review requests using `CLAUDE_REVIEW_ENABLED`
+(default off; `CODEX_REVIEW_ENABLED` is ignored). When Claude is off or reports
+a quota limit on the current head, `nudge.cjs` posts
+`GOVERNANCE_API_REVIEW_MENTION` once so the DeepSeek reviewer starts. Cursor
+(retired) and Bugbot are never requested.
 
 ### Required review
 
@@ -125,7 +169,9 @@ receipt was posted, accepts that receipt's findings milder than `P1` at any
 tier. A label that predates the receipt, or a receipt edited later, accepts
 nothing. This is the dispute path: the author answers a finding with
 evidence, and the owner decides. The owner cannot accept a finding the
-threshold still blocks at `P1` or above, and `agent-approved` accepts nothing.
+threshold still blocks at `P1` or above, and `agent-approved` accepts nothing
+(in `required` mode, `agent-approved` is not a substitute for a reviewer
+receipt).
 
 Severity comes from `max_severity` or `findings[].severity` in the marker, or
 from the badges and headings a reviewer writes. A finding whose severity cannot
@@ -135,11 +181,6 @@ be read still blocks.
 thread blocks. A repository that records findings in the receipt can set it to
 `false` so one stale thread cannot park every later change.
 
-Clearing labels: `owner-approved` (owner only) and `agent-approved` (any actor
-with write permission). A label added by a coding agent is evidence that the
-agent judged the change, not a substitute for the reviewer receipt. Only the
-owner may add or remove `owner-approved`; agents must never touch it.
-
 ## Files
 
 Everything below lives under `pr-governance/` so it can share a repository with
@@ -147,12 +188,17 @@ organization community-health files.
 
 | Path | Purpose |
 | --- | --- |
-| `action.yml` | `mode: gate`, `nudge` or `scan` |
+| `action.yml` | `mode: gate`, `nudge`, `scan` or `ratchet` |
 | `scripts/gate.cjs` | classification, evidence and verdict |
+| `scripts/carry_forward.cjs` | verified clean-merge carry-forward for `owner-approved` |
 | `scripts/runner.cjs` | collection, status publication, label recording |
 | `scripts/main.cjs` | trusted policy loading and mode dispatch |
-| `scripts/nudge.cjs` | one review request per head |
+| `scripts/nudge.cjs` | optional review request comment per head |
 | `scripts/secret_scan.py` | range, history baseline and artifact scans |
+| `scripts/file_size_ratchet.py` | file-size ratchet for `mode: ratchet` and reusable hygiene |
+| `scripts/complexity_ratchet.py` | Python McCabe complexity and function-length ratchet |
+| `scripts/test_integrity_ratchet.py` | blocks newly added unreasoned test skips and bare suppressions |
+| `scripts/workflow_name_ratchet.py` | advisory workflow `secrets.*` / `vars.*` naming check |
 | `scripts/install-gitleaks.sh` | checksum-verified Gitleaks 8.30.1 |
 | `.gitleaks.toml` | organization rules and narrow synthetic allowlists |
 | `policy.schema.json` | `pr-governance/v3` schema |
@@ -199,14 +245,17 @@ The gate accepts the reviewer identity from exactly three sources:
    `reviewers.example.json`). This is the highest-precedence source.
 2. The legacy `GOVERNANCE_REVIEWER_APP_ID`, `GOVERNANCE_REVIEWER_USER_ID` and
    `GOVERNANCE_REVIEWER_LOGIN` variables, with the optional
-   `GOVERNANCE_REVIEWER_PROVIDER` (default `opencode`). These are the variables
-   43 downstream `risk-gate.yml` workflows populate from the
+   `GOVERNANCE_REVIEWER_PROVIDER` (default `opencode`). Downstream
+   `risk-gate.yml` workflows populate these from the
    `RISK_GATE_REVIEWER_APP_ID`, `RISK_GATE_REVIEWER_USER_ID` and
    `RISK_GATE_REVIEWER_LOGIN` repository or organization variables, so that
    configuration remains valid and unchanged.
 3. Repository policy `reviewer` or `reviewers` in
    `.github/governance/policy.json`, read from the default branch head. This is
    the only source that is committed to the repository.
+
+(`cursor` remains in the schema `provider` enum only for legacy backwards
+compatibility; Cursor is retired and is not an active reviewer.)
 
 An explicit environment configuration (source 1 or 2) overrides the policy. A
 legacy set that names only some of the three variables fails closed rather than
@@ -234,8 +283,14 @@ repository policy from the default branch, never from the pull request head.
   change the rules that judge it.
 - Reviewer evidence is a marker comment written by the configured reviewer
   identity. Screenshots, prose and labels are not evidence.
-- A label only counts for the head the `labeled` event named. Revoking and
-  re-adding it does not replay an older record.
+- A label only counts for the head the `labeled` event named (except verified
+  clean-merge carry-forward for `owner-approved` when the changed file set and
+  blob SHAs are bit-for-bit identical; see `scripts/carry_forward.cjs`).
+  Revoking and re-adding a label does not replay an older record.
+- Base-branch commits mark an open PR `base-outdated` only when the drift is
+  relevant (overlapping PR files, build manifests, `shared_module_paths`, or
+  `governance/merge_gate.py`); unrelated commits on the base branch preserve the
+  existing evaluation (`scripts/gate.cjs` `isBaseDriftRelevant`).
 - Status writes stop before GitHub's 1000-per-context limit; the last slot is
   reserved for a blocking state, so a head that runs out of slots stays blocked
   instead of silently passing.
@@ -248,11 +303,12 @@ collector recovers those patches from the diff media type of an immutable
 addition and deletion counts before evaluating, then repeats collection for
 the normal evidence readback. No pull request code is checked out or executed.
 
-Deleting a regular non-executable binary file requires a matching deletion in
-the immutable comparison and a matching binary blob at the base commit. The
-path must be absent at the head commit. Other binary changes, unreadable
-responses, unrecognised quoted paths, inconsistent counts and diffs over 16 MiB
-block evaluation.
+Binary file deletions (`verifiedBinaryDeletion`) and binary file additions or
+modifications (`verifiedBinaryChange`, regular file modes `100644`/`100755`) are
+accepted when the immutable comparison header, Git index line, and base/head Git
+binary blob OIDs all agree. Other binary changes, unreadable responses,
+unrecognised quoted paths, inconsistent counts and diffs over 16 MiB block
+evaluation.
 
 Evaluation errors publish a fixed reason code in all three required statuses,
 a warning and the job summary. Arbitrary exception text and API response bodies
@@ -263,9 +319,10 @@ action: the consumer must first adopt the reviewed fixed action revision.
 
 `policy.json` `mode` controls the outcome:
 
-- `enforce` (default) — publish statuses for every open pull request, fail
-  pull-request evaluations and evaluation errors, and keep `schedule` /
-  base-`push` sweeps green when all evaluations complete cleanly.
+- `enforce` (default) — publish commit statuses (`pr-template`, `ai-review`,
+  `risk-gate`) for every open pull request so branch protection enforces blocked
+  PRs; fail the workflow run itself only on evaluation errors (leaving normal
+  blocked verdicts and clean `schedule` / base-`push` sweeps green).
 - `report-only` — publish advisory statuses, warn instead of failing. Use for
   the first week of a migration.
 - `local` — publish nothing. Used by the private-repository track, where branch
