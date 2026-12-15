@@ -1,33 +1,77 @@
 'use strict';
 
-// Verified clean-merge carry-forward for `owner-approved`.
-// Allows an already head-bound owner approval to survive one or more verified
-// merges from the base branch when the PR's changed file set and blob SHAs are
-// bit-for-bit identical before and after the merge chain.
+// Same-diff carry-forward for `owner-approved`.
+// An owner approval is bound to one head. It survives a base-branch update only
+// when the PR's own diff (`merge-base(base, head)..head`) is byte-identical for
+// the approved head and the new head, after dropping only the values that the
+// base branch can move without touching the PR's own change: blob ids on
+// `index` lines of text files, hunk start lines and the hunk function context.
+// Whitespace, context lines, modes, renames and binary blob ids stay in the id,
+// so any other difference voids the approval.
+
+const { createHash } = require('node:crypto');
 
 const MAX_MERGE_CHAIN = 10;
+const HOLD_LABEL = 'do-not-merge/hold';
+const MAX_DIFF_BYTES = 16 * 1024 * 1024;
+const PATCH_ID_RE = /^[a-f0-9]{64}$/;
 
-function filesFingerprint(files, { isSha, digest }) {
-  if (!Array.isArray(files) || !files.length) return null;
-  const rows = [];
-  for (const file of files) {
-    if (!file || typeof file.filename !== 'string' || !file.filename
-      || typeof file.status !== 'string' || !file.status
-      || !isSha(file.sha)
-      || !Number.isSafeInteger(file.additions) || !Number.isSafeInteger(file.deletions)) {
-      return null;
+// Works on the diff bytes as a latin1 string (one char per byte), so nothing is
+// decoded or re-encoded. Only three things are rewritten: the blob ids on `index`
+// lines of text sections, the hunk-header start lines and the hunk function
+// context. Every other byte, including a missing final newline marker, stays.
+// A diff that is not complete (truncated hunk, no trailing newline, over the cap,
+// or already decoded lossily) has no id.
+function diffBytes(diff) {
+  if (Buffer.isBuffer(diff) || diff instanceof Uint8Array) return Buffer.from(diff);
+  if (diff instanceof ArrayBuffer) return Buffer.from(new Uint8Array(diff));
+  if (typeof diff !== 'string' || diff.includes('\uFFFD')) return null;
+  return Buffer.from(diff, 'utf8');
+}
+
+function normalizeSection(lines) {
+  // A binary change has no hunk, so its blob ids are the only content evidence.
+  const binary = lines.some(line => line === 'GIT binary patch' || /^Binary files [^\n]* differ$/.test(line));
+  const out = [];
+  let left = null;
+  for (const line of lines) {
+    if (left) {
+      const mark = line[0];
+      if (mark === ' ') { left.old -= 1; left.new -= 1; } else if (mark === '-') left.old -= 1;
+      else if (mark === '+') left.new -= 1;
+      else if (mark !== '\\') return null;
+      if (left.old < 0 || left.new < 0) return null;
+      if (left.old === 0 && left.new === 0) left = null;
+      out.push(line);
+      continue;
     }
-    rows.push([
-      file.filename,
-      file.previous_filename || '',
-      file.status,
-      file.sha,
-      file.additions,
-      file.deletions,
-    ]);
+    const hunk = /^@@ -\d+((?:,(\d+))?) \+\d+((?:,(\d+))?) @@/.exec(line);
+    const index = /^index [0-9a-f]+\.\.[0-9a-f]+([^\n]*)$/.exec(line);
+    if (hunk) {
+      left = { old: hunk[2] === undefined ? 1 : Number(hunk[2]), new: hunk[4] === undefined ? 1 : Number(hunk[4]) };
+      out.push(`@@ -${hunk[1]} +${hunk[3]} @@`);
+      if (left.old === 0 && left.new === 0) left = null;
+    } else if (index && !binary) {
+      out.push(`index ..${index[1]}`);
+    } else {
+      out.push(line);
+    }
   }
-  rows.sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0));
-  return digest(rows);
+  return left ? null : out;
+}
+
+function normalizedPatchId(diff) {
+  const bytes = diffBytes(diff);
+  if (!bytes || bytes.length > MAX_DIFF_BYTES) return null;
+  const text = bytes.toString('latin1');
+  if (!text.startsWith('diff --git ') || !text.endsWith('\n')) return null;
+  const hash = createHash('sha256');
+  for (const section of text.split(/^(?=diff --git )/m)) {
+    const lines = normalizeSection(section.slice(0, -1).split('\n'));
+    if (!lines) return null;
+    hash.update(Buffer.from(`${lines.join('\n')}\n`, 'latin1'));
+  }
+  return hash.digest('hex');
 }
 
 function validMergeStep(commit, expectedSha, expectedParent0, isSha) {
@@ -40,7 +84,7 @@ function validMergeStep(commit, expectedSha, expectedParent0, isSha) {
   return commit.base_ancestor === true;
 }
 
-function ownerApprovalCarriedForward(snapshot, latest, expected, { isSha, digest }) {
+function ownerApprovalCarriedForward(snapshot, latest, expected, { isSha }) {
   const carried = snapshot.carriedOwnerApproval;
   if (!carried || typeof carried !== 'object' || carried.event_id !== latest.id) return false;
   const headSha = snapshot.pr?.head?.sha;
@@ -57,6 +101,8 @@ function ownerApprovalCarriedForward(snapshot, latest, expected, { isSha, digest
     cursor = chain[i].parents[0];
   }
   if (cursor !== approvedSha) return false;
+  if ((snapshot.pr?.labels || []).some(label => label?.name === HOLD_LABEL)) return false;
+  if (carried.head_sha !== headSha || carried.base_sha !== snapshot.pr?.base?.sha) return false;
   const afterLabel = (snapshot.timeline || []).some(
     event => Number.isSafeInteger(event?.id) && event.id > latest.id
       && (event.event === 'head_ref_force_pushed' || event.event === 'base_ref_changed'),
@@ -66,8 +112,8 @@ function ownerApprovalCarriedForward(snapshot, latest, expected, { isSha, digest
     status => status?.context === 'clearing-label' && status?.state === 'success' && status?.description === expected,
   );
   if (!parentBound) return false;
-  const currentFp = filesFingerprint(snapshot.files, { isSha, digest });
-  return Boolean(currentFp && carried.approved_files_fingerprint === currentFp);
+  return PATCH_ID_RE.test(carried.approved_patch_id || '')
+    && carried.approved_patch_id === carried.head_patch_id;
 }
 
 async function isBaseAncestor(github, repo, parentSha, baseSha, isSha) {
@@ -79,7 +125,18 @@ async function isBaseAncestor(github, repo, parentSha, baseSha, isSha) {
   return data?.status === 'ahead' || data?.status === 'identical';
 }
 
-async function collectCarriedOwnerApproval(github, repo, pr, files, commits, timeline, statuses, gate) {
+// The compare diff of `base...sha` is taken from the merge base, so it is the
+// PR's own diff for that commit. An unfetchable commit or an oversized diff
+// yields null, which never carries.
+async function patchIdAt(github, repo, baseSha, sha, { isSha }) {
+  if (!isSha(baseSha) || !isSha(sha)) return null;
+  const { data } = await github.rest.repos.compareCommitsWithBasehead({
+    ...repo, basehead: `${baseSha}...${sha}`, headers: { accept: 'application/vnd.github.diff' },
+  });
+  return normalizedPatchId(data);
+}
+
+async function collectCarriedOwnerApproval(github, repo, pr, commits, timeline, statuses, gate) {
   if (!(pr.labels || []).some(label => label?.name === 'owner-approved')) return null;
   if (!Array.isArray(commits) || !commits.length) return null;
   const latest = (timeline || [])
@@ -116,18 +173,17 @@ async function collectCarriedOwnerApproval(github, repo, pr, files, commits, tim
       cursor = parent0;
     }
     if (!approvedSha || !approvedStatuses) return null;
-    const { data: prevCmp } = await github.rest.repos.compareCommitsWithBasehead({
-      ...repo, basehead: `${pr.base.sha}...${approvedSha}`,
-    });
-    const prevFiles = Array.isArray(prevCmp?.files) ? prevCmp.files : null;
-    if (!prevFiles || prevFiles.length >= 300 || prevFiles.length !== files.length) return null;
-    const approvedFilesFingerprint = gate.filesFingerprint(prevFiles);
-    if (!approvedFilesFingerprint) return null;
+    const approvedPatchId = await patchIdAt(github, repo, pr.base.sha, approvedSha, gate);
+    const headPatchId = await patchIdAt(github, repo, pr.base.sha, pr.head.sha, gate);
+    if (!approvedPatchId || !headPatchId) return null;
     return {
       event_id: latest.id,
       approved_sha: approvedSha,
+      head_sha: pr.head.sha,
+      base_sha: pr.base.sha,
       base_ancestor: true,
-      approved_files_fingerprint: approvedFilesFingerprint,
+      approved_patch_id: approvedPatchId,
+      head_patch_id: headPatchId,
       head_commit: chain[0],
       merge_chain: chain,
       approved_statuses: approvedStatuses
@@ -139,4 +195,16 @@ async function collectCarriedOwnerApproval(github, repo, pr, files, commits, tim
   }
 }
 
-module.exports = { filesFingerprint, ownerApprovalCarriedForward, collectCarriedOwnerApproval, isBaseAncestor };
+// What the gate records and prints for a carried approval: old head, new head
+// and the patch-id both heads share.
+const carryRecord = snapshot => ({
+  carried_from: snapshot.carriedOwnerApproval.approved_sha,
+  carried_to: snapshot.pr.head.sha,
+  patch_id: snapshot.carriedOwnerApproval.head_patch_id,
+});
+
+const carryNote = record => (record?.carried_from
+  ? ` (carried ${record.carried_from.slice(0, 7)}->${record.carried_to.slice(0, 7)}, patch-id ${record.patch_id.slice(0, 12)})`
+  : '');
+
+module.exports = { carryRecord, carryNote, normalizedPatchId, ownerApprovalCarriedForward, collectCarriedOwnerApproval, isBaseAncestor };

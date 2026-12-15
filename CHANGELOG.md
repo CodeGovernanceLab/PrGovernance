@@ -2,6 +2,14 @@
 
 ## v3.7.0 (unreleased)
 
+- `owner-approved` carry-forward is now decided by the PR's own diff. A
+  head-bound approval carries across verified base merges only when
+  `merge-base(base, head)..head` is byte-identical for the approved and the new
+  head (blob ids, hunk start lines and hunk function context excluded). It
+  replaces the changed-file blob fingerprint. Conflict-resolution edits, new
+  commits and unfetchable approved heads never carry. The carry is named in the
+  gate status (old head, new head, patch-id); labels and events are untouched.
+  `local/merge_gate.py` is unchanged and still requires a head-bound label.
 - The shared action defaults to advisory AI review, including for existing
   policies that omit `ai_review`. Set `"ai_review": "required"` to retain
   v3.6.0 receipt, severity and thread enforcement.

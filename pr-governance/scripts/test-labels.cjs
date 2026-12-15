@@ -277,66 +277,95 @@ test('a label event without an actor cannot be recorded', async () => {
   assert.deepEqual(m.statuses, []);
 });
 
-test('owner-approved carries forward across a verified clean base merge with identical file fingerprint', () => {
+const PID = 'a'.repeat(64);
+const carriedFixture = (id, { chain, patchId = PID, headPatchId = PID } = {}) => {
   const f = highRisk();
   const approvedSha = '1'.repeat(40);
-  const baseParentSha = '2'.repeat(40);
-  const record = labelEvent(f, { id: 5000, name: 'owner-approved' });
+  const record = labelEvent(f, { id, name: 'owner-approved' });
   const expected = `owner-approved for PR ${f.snapshot.pr.number} at event ${record.id} on this head`;
-  const fp = gate.filesFingerprint(f.snapshot.files);
   f.snapshot.carriedOwnerApproval = {
     event_id: record.id,
     approved_sha: approvedSha,
+    head_sha: f.snapshot.pr.head.sha,
+    base_sha: f.snapshot.pr.base.sha,
     base_ancestor: true,
-    approved_files_fingerprint: fp,
-    head_commit: {
-      sha: f.snapshot.pr.head.sha,
-      parents: [approvedSha, baseParentSha],
-      verified: true,
-      committer_login: 'web-flow',
-    },
+    approved_patch_id: patchId,
+    head_patch_id: headPatchId,
+    merge_chain: chain || [{ sha: f.snapshot.pr.head.sha, parents: [approvedSha, '2'.repeat(40)],
+      verified: true, committer_login: 'web-flow', base_ancestor: true }],
     approved_statuses: [{ context: 'clearing-label', state: 'success', description: expected }],
   };
+  return { f, approvedSha };
+};
+
+test('owner-approved carries forward across a verified base merge with an identical patch-id', () => {
+  const { f, approvedSha } = carriedFixture(5000);
   const ok = evaluate(f);
   assert.equal(ok.allowed, true);
   assert.equal(ok.labels.applied, 'owner');
-  assert.equal(ok.labels.records['owner-approved'].carried_from, approvedSha);
+  const record = ok.labels.records['owner-approved'];
+  assert.equal(record.carried_from, approvedSha);
+  assert.equal(record.carried_to, f.snapshot.pr.head.sha);
+  assert.equal(record.patch_id, PID);
+  assert.match(ok.statuses.at(-1).description,
+    /cleared by owner-approved \(carried 1111111->[a-f0-9]{7}, patch-id aaaaaaaaaaaa\)/);
+});
 
-  // Changed file blob fails closed.
-  f.snapshot.carriedOwnerApproval.approved_files_fingerprint = '0'.repeat(64);
+test('a different patch-id never carries (conflict-resolution edit or new change)', () => {
+  const { f } = carriedFixture(5000, { headPatchId: 'b'.repeat(64) });
   assert.equal(evaluate(f).labels.applied, null);
-  f.snapshot.carriedOwnerApproval.approved_files_fingerprint = fp;
+  assert.equal(evaluate(f).allowed, false);
+  for (const bad of [null, '', 'a', 'A'.repeat(64)]) {
+    const { f: g } = carriedFixture(5000, { patchId: bad, headPatchId: bad });
+    assert.equal(evaluate(g).labels.applied, null);
+  }
+});
 
-  // Unverified commit or non-web-flow/non-bot committer fails closed.
-  f.snapshot.carriedOwnerApproval.head_commit.verified = false;
+test('carry evidence for another head or base never carries', () => {
+  const { f } = carriedFixture(5000);
+  f.snapshot.carriedOwnerApproval.head_sha = '9'.repeat(40);
   assert.equal(evaluate(f).labels.applied, null);
-  f.snapshot.carriedOwnerApproval.head_commit.verified = true;
-  f.snapshot.carriedOwnerApproval.head_commit.committer_login = 'developer';
-  assert.equal(evaluate(f).labels.applied, null);
-  f.snapshot.carriedOwnerApproval.head_commit.committer_login = 'web-flow';
+  const { f: g } = carriedFixture(5000);
+  g.snapshot.carriedOwnerApproval.base_sha = '9'.repeat(40);
+  assert.equal(evaluate(g).labels.applied, null);
+});
 
-  // Force-push after approval fails closed.
+test('a carried approval still needs the verified merge chain and no force-push', () => {
+  const { f } = carriedFixture(5000);
+  f.snapshot.carriedOwnerApproval.merge_chain[0].verified = false;
+  assert.equal(evaluate(f).labels.applied, null);
+  f.snapshot.carriedOwnerApproval.merge_chain[0].verified = true;
+  f.snapshot.carriedOwnerApproval.merge_chain[0].committer_login = 'developer';
+  assert.equal(evaluate(f).labels.applied, null);
+  f.snapshot.carriedOwnerApproval.merge_chain[0].committer_login = 'web-flow';
+  assert.equal(evaluate(f).labels.applied, 'owner');
   f.snapshot.timeline.push({ id: 5001, event: 'head_ref_force_pushed' });
   assert.equal(evaluate(f).labels.applied, null);
+});
 
-  // Successive clean base merges preserve approval across a verified merge chain.
-  const f2 = highRisk();
-  const rec2 = labelEvent(f2, { id: 5100, name: 'owner-approved' });
-  const exp2 = `owner-approved for PR ${f2.snapshot.pr.number} at event ${rec2.id} on this head`;
-  const firstMergeSha = '3'.repeat(40);
-  const base2Sha = '4'.repeat(40);
-  f2.snapshot.carriedOwnerApproval = {
-    event_id: rec2.id,
-    approved_sha: approvedSha,
-    base_ancestor: true,
-    approved_files_fingerprint: gate.filesFingerprint(f2.snapshot.files),
-    merge_chain: [
-      { sha: f2.snapshot.pr.head.sha, parents: [firstMergeSha, base2Sha], verified: true, committer_login: 'web-flow', base_ancestor: true },
-      { sha: firstMergeSha, parents: [approvedSha, baseParentSha], verified: true, committer_login: 'web-flow', base_ancestor: true },
-    ],
-    approved_statuses: [{ context: 'clearing-label', state: 'success', description: exp2 }],
-  };
-  assert.equal(evaluate(f2).labels.applied, 'owner');
-  f2.snapshot.carriedOwnerApproval.merge_chain[1].verified = false;
-  assert.equal(evaluate(f2).labels.applied, null);
+test('a carried approval from a non-owner label actor never counts', () => {
+  const { f } = carriedFixture(5000);
+  f.snapshot.timeline.find(event => event.id === 5000).actor = { id: 5, login: 'author' };
+  assert.equal(evaluate(f).labels.applied, null);
+});
+
+test('successive verified base merges carry only while every step verifies', () => {
+  const approvedSha = '1'.repeat(40);
+  const first = '3'.repeat(40);
+  const head = highRisk().snapshot.pr.head.sha;
+  const chain = [
+    { sha: head, parents: [first, '4'.repeat(40)], verified: true, committer_login: 'web-flow', base_ancestor: true },
+    { sha: first, parents: [approvedSha, '2'.repeat(40)], verified: true, committer_login: 'web-flow', base_ancestor: true },
+  ];
+  const { f } = carriedFixture(5100, { chain });
+  assert.equal(evaluate(f).labels.applied, 'owner');
+  f.snapshot.carriedOwnerApproval.merge_chain[1].verified = false;
+  assert.equal(evaluate(f).labels.applied, null);
+});
+
+test('a carry record never applies to agent-approved', () => {
+  const f = highRisk();
+  const record = labelEvent(f, { id: 5200, name: 'agent-approved', actor: { id: 5, login: 'author' } });
+  f.snapshot.carriedOwnerApproval = { event_id: record.id, approved_sha: '1'.repeat(40) };
+  assert.equal(evaluate(f).labels.applied, null);
 });
