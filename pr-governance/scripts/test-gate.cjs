@@ -1462,3 +1462,7 @@ test('advisory counts markdown findings when the marker only flags them', () => 
   clean.policy.ai_review = 'advisory';
   assert.equal(evaluate(clean).review.description, '0 findings (advisory)');
 });
+
+// Run the carry-forward suite with the gate tests; CI lists test files explicitly
+// in a workflow the coordinator cannot edit, so the suite is registered here.
+require('./test-carry-forward.cjs');
