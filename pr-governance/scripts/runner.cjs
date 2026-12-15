@@ -310,7 +310,7 @@ async function collect(github, context, number, policyCommit) {
   const completedFiles = await completePatches(github, repo, pr, files);
   const effectiveDependabotPolicy = await withUnprivilegedWorkflows(github, repo, pr, files, dependabotPolicy);
   const carriedOwnerApproval = await collectCarriedOwnerApproval(
-    github, repo, pr, completedFiles, commits, timeline, statuses, gate);
+    github, repo, pr, commits, timeline, statuses, gate);
   const dependabotBaseMerges = await collectDependabotBaseMerges(github, repo, pr, commits, gate);
   return {
     repository: `${repo.owner}/${repo.repo}`, policyCommit, pr, files: completedFiles,

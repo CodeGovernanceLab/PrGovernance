@@ -957,8 +957,6 @@ function dependabotEvidence(snapshot, policy) {
     template_exempt: policyTemplateExempt, manifest_template_exempt: manifestTemplateExempt };
 }
 
-const filesFingerprint = files => carryForward.filesFingerprint(files, { isSha, digest });
-
 function labelEvidence(snapshot, policy) {
   const events = (snapshot.timeline || []).filter(event => event.event === 'labeled' || event.event === 'unlabeled');
   const present = new Set((snapshot.pr.labels || []).map(label => label.name));
@@ -973,10 +971,10 @@ function labelEvidence(snapshot, policy) {
     const bound = (snapshot.statuses || []).some(status => status.context === 'clearing-label'
       && status.state === 'success' && status.description === expected);
     const carried = !bound && name === 'owner-approved'
-      && carryForward.ownerApprovalCarriedForward(snapshot, latest, expected, { isSha, digest });
+      && carryForward.ownerApprovalCarriedForward(snapshot, latest, expected, { isSha });
     if (!bound && !carried) continue;
     records[name] = { event_id: latest.id, actor_id: latest.actor.id, actor_login: latest.actor.login ?? null,
-      ...(carried ? { carried_from: snapshot.carriedOwnerApproval.approved_sha } : {}) };
+      ...(carried ? carryForward.carryRecord(snapshot) : {}) };
   }
   const applied = records['owner-approved'] ? 'owner' : records['agent-approved'] ? 'agent' : null;
   return { applied, records, present: [...present].filter(name => CLEARING_LABELS.includes(name)).sort() };
@@ -1056,7 +1054,8 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
       : allowed ? 'success' : 'failure';
   // Two labels, two claims: the gate names which one cleared the high-risk path
   // so an agent-cleared merge is visible instead of passing as a human review.
-  const cleared = labels.applied === 'owner' ? 'cleared by owner-approved'
+  const cleared = labels.applied === 'owner'
+    ? `cleared by owner-approved${carryForward.carryNote(labels.records['owner-approved'])}`
     : labels.applied === 'agent' ? 'cleared by agent-approved, NOT confirmed by the owner' : null;
   const ownerRequiredText = risk.volumeEscalated
     ? 'diff volume exceeded; needs owner-approved'
@@ -1198,6 +1197,6 @@ module.exports = {
   validatePolicy, reviewerChain, validateReviewer, reviewersFromEnv, reviewerFromEnv, resolveReviewerPolicy,
   pathTier, completePatch, classify, completeTemplate, binding,
   stableComment, stableThread, matchesReviewer, matchesAnyReviewer, matchesThreadAuthor, normalizeLogin, markerPayloads,
-  reviewerEvidence, dependabotEvidence, isDependencyManifestFile, isMergeCommit, isVerifiedDependabotCommit, labelEvidence, filesFingerprint, templateVerdict, evaluate,
+  reviewerEvidence, dependabotEvidence, isDependencyManifestFile, isMergeCommit, isVerifiedDependabotCommit, labelEvidence, templateVerdict, evaluate,
   isBaseDriftRelevant, unprivilegedWorkflow,
 };

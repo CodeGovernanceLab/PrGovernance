@@ -93,9 +93,14 @@ a head-bound clearing label (`owner-approved` or `agent-approved`) unless
 
 - **`owner-approved`** (owner only; agents must never add or remove it) clears
   any R2 pull request. A head-bound `owner-approved` label also carries forward
-  across up to 10 verified bot or `web-flow` base-branch merges when the PR's
-  changed file set and blob SHAs remain bit-for-bit identical and no force-push
-  or base-ref change occurred after labeling (`scripts/carry_forward.cjs`).
+  across up to 10 verified bot or `web-flow` base-branch merges only when the
+  PR's own diff (`merge-base(base, head)..head`) is byte-identical for the
+  approved head and the new head, and no force-push or base-ref change occurred
+  after labeling (`scripts/carry_forward.cjs`). The diff id drops only blob ids
+  of text files, hunk start lines and hunk function context; any other
+  difference, such as a conflict-resolution edit, whitespace or a new commit,
+  voids the carry. An unfetchable approved head never carries. The gate status
+  names the carry: `cleared by owner-approved (carried <old>-><new>, patch-id <id>)`.
 - **`agent-approved`** (applied by an authorized actor with write permission,
   such as Coordinator Autoland after CI passes) clears R2 pull requests that do
   not require `owner-approved`.
@@ -193,7 +198,7 @@ organization community-health files.
 | --- | --- |
 | `action.yml` | `mode: gate`, `nudge`, `scan` or `ratchet` |
 | `scripts/gate.cjs` | classification, evidence and verdict |
-| `scripts/carry_forward.cjs` | verified clean-merge carry-forward for `owner-approved` |
+| `scripts/carry_forward.cjs` | same-diff carry-forward for `owner-approved` |
 | `scripts/runner.cjs` | collection, status publication, label recording |
 | `scripts/main.cjs` | trusted policy loading and mode dispatch |
 | `scripts/nudge.cjs` | optional review request comment per head |
@@ -287,8 +292,8 @@ repository policy from the default branch, never from the pull request head.
 - Reviewer evidence is a marker comment written by the configured reviewer
   identity. Screenshots, prose and labels are not evidence.
 - A label only counts for the head the `labeled` event named (except verified
-  clean-merge carry-forward for `owner-approved` when the changed file set and
-  blob SHAs are bit-for-bit identical; see `scripts/carry_forward.cjs`).
+  same-diff carry-forward for `owner-approved` when the PR's own diff is
+  byte-identical across a verified base merge; see `scripts/carry_forward.cjs`).
   Revoking and re-adding a label does not replay an older record.
 - Base-branch commits mark an open PR `base-outdated` only when the drift is
   relevant (overlapping PR files, build manifests, `shared_module_paths`, or
