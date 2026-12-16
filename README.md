@@ -1,7 +1,7 @@
 # PrGovernance
 
 Canonical pull request and repository governance shared across `CodeGovernanceLab`,
-`Pigbibi`, `GdeiAssistant`, and `QuantStrategyLab`. It publishes verifiable check
+`Pigbibi`, `PigbibiGovOps`, `GdeiAssistant`, and `QuantStrategyLab`. It publishes verifiable check
 statuses; branch protection, not this repository, enforces merges.
 
 ## Layout
@@ -26,7 +26,7 @@ Private repositories without protected branches run `local/` Git hooks and
 ## Consuming the canonical action
 
 Pin downstream caller workflows across `CodeGovernanceLab`, `Pigbibi`,
-`GdeiAssistant`, and `QuantStrategyLab` to a reviewed commit SHA of
+`PigbibiGovOps`, `GdeiAssistant`, and `QuantStrategyLab` to a reviewed commit SHA of
 `CodeGovernanceLab/PrGovernance`:
 
 ```yaml
