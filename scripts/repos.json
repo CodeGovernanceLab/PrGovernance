@@ -26,7 +26,6 @@
     "QuantStrategyLab/IBKRGatewayManager",
     "QuantStrategyLab/InteractiveBrokersPlatform",
     "QuantStrategyLab/LongBridgePlatform",
-    "QuantStrategyLab/QuantAIService",
     "QuantStrategyLab/QuantAdvisorResearch",
     "QuantStrategyLab/QuantInternalOps",
     "QuantStrategyLab/QuantPlatformKit",
