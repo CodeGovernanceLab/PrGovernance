@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Read-only cross-org GitHub config, variable visibility, Actions, and Ruleset audit.
+
+Checks both public and private active repositories without ever reading or
+printing secret values or variable values:
+  1. GitHub Actions enabled (`actions/permissions` -> `enabled == true`).
+  2. Default-branch Ruleset / branch protection presence and deadlock check
+     (`required_status_checks` with empty `bypass_actors` when `policy.json`
+     is in enforce mode).
+  3. Governance variable visibility (`RISK_GATE_OWNER`, `GOVERNANCE_REVIEWERS_JSON`)
+     accounting for GitHub Free orgs not delivering `visibility=selected` org
+     variables to private repositories.
+  4. Central AI gateway variable visibility (`AI_GATEWAY_URL`) on repositories
+     whose workflows invoke `gateway-token` or reference `AI_GATEWAY_URL`.
+  5. `CodeGovernanceLab/PrGovernance` workflow SHA pin drift.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import re
+import subprocess
+from dataclasses import dataclass
+from typing import Callable
+
+PIN_RE = re.compile(r"CodeGovernanceLab/PrGovernance/pr-governance@([0-9a-f]{40})")
+GATEWAY_REF_RE = re.compile(r"(CodeGovernanceLab/AiTaskService/\.github/actions/gateway-token|\bAI_GATEWAY_URL\b)")
+DEFAULT_REQUIRED_GOV_VARS = ("RISK_GATE_OWNER", "GOVERNANCE_REVIEWERS_JSON")
+
+
+@dataclass(frozen=True)
+class OrgVariableMeta:
+    name: str
+    visibility: str  # "all", "private", "selected"
+    selected_repos: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class ConfigFinding:
+    repo: str
+    visibility: str
+    issues: tuple[str, ...]
+
+
+def is_var_visible(
+    var_name: str,
+    *,
+    repo_name: str,
+    repo_visibility: str,
+    repo_vars: frozenset[str],
+    org_vars: dict[str, OrgVariableMeta],
+    free_org_selected_blocks_private: bool = True,
+) -> bool:
+    """Return True if var_name is delivered to the repository's Actions runs."""
+    if var_name in repo_vars:
+        return True
+    meta = org_vars.get(var_name)
+    if meta is None:
+        return False
+    vis = meta.visibility.lower()
+    is_private = repo_visibility.lower() == "private"
+    if vis == "all":
+        return True
+    if vis == "private":
+        return is_private
+    if vis == "selected":
+        if is_private and free_org_selected_blocks_private:
+            return False
+        return repo_name in meta.selected_repos
+    return False
+
+
+def evaluate_repo_config(
+    *,
+    slug: str,
+    visibility: str,
+    archived: bool,
+    actions_enabled: bool | None,
+    has_risk_gate_workflow: bool,
+    has_enforced_policy: bool,
+    uses_ai_gateway: bool,
+    repo_vars: frozenset[str],
+    org_vars: dict[str, OrgVariableMeta],
+    rulesets: list[dict] | None,
+    has_classic_branch_protection: bool | None,
+    pinned_shas: list[str],
+    canonical_sha: str,
+    required_gov_vars: tuple[str, ...] = DEFAULT_REQUIRED_GOV_VARS,
+    free_org_selected_blocks_private: bool = True,
+) -> ConfigFinding | None:
+    """Evaluate a repository's GitHub config snapshot and return findings."""
+    if archived:
+        return None
+    repo_name = slug.split("/", 1)[-1]
+    issues: list[str] = []
+
+    if actions_enabled is False:
+        issues.append("GitHub Actions disabled")
+    elif actions_enabled is None:
+        issues.append("GitHub Actions permission state unreadable")
+
+    if has_risk_gate_workflow:
+        for var_name in required_gov_vars:
+            if not is_var_visible(
+                var_name,
+                repo_name=repo_name,
+                repo_visibility=visibility,
+                repo_vars=repo_vars,
+                org_vars=org_vars,
+                free_org_selected_blocks_private=free_org_selected_blocks_private,
+            ):
+                hint = (
+                    " (org var is selected; private repos on Free orgs need a repo var)"
+                    if (
+                        visibility.lower() == "private"
+                        and var_name in org_vars
+                        and org_vars[var_name].visibility.lower() == "selected"
+                    )
+                    else ""
+                )
+                issues.append(f"missing visible governance var {var_name}{hint}")
+
+    if uses_ai_gateway and not is_var_visible(
+        "AI_GATEWAY_URL",
+        repo_name=repo_name,
+        repo_visibility=visibility,
+        repo_vars=repo_vars,
+        org_vars=org_vars,
+        free_org_selected_blocks_private=free_org_selected_blocks_private,
+    ):
+        issues.append("missing visible AI_GATEWAY_URL for gateway workflow")
+
+    if canonical_sha and pinned_shas:
+        stale = sorted({sha[:8] for sha in pinned_shas if sha != canonical_sha})
+        if stale:
+            issues.append(f"stale PrGovernance SHA ({', '.join(stale)} != {canonical_sha[:8]})")
+
+    active_rulesets = [r for r in (rulesets or []) if r.get("enforcement") == "active"]
+    has_rsc_ruleset = False
+    for rs in active_rulesets:
+        rule_types = {rule.get("type") for rule in (rs.get("rules") or []) if isinstance(rule, dict)}
+        if "required_status_checks" in rule_types:
+            has_rsc_ruleset = True
+            bypass = rs.get("bypass_actors") or []
+            if has_enforced_policy and not bypass:
+                issues.append(
+                    f"ruleset '{rs.get('name', rs.get('id'))}' enforces required_status_checks with empty bypass_actors (admin recovery deadlock risk)"
+                )
+    if visibility.lower() == "public" and not has_rsc_ruleset and has_classic_branch_protection is False:
+        issues.append("missing default-branch protection/ruleset")
+
+    return ConfigFinding(repo=slug, visibility=visibility, issues=tuple(issues)) if issues else None
+
+
+def _gh_json(args: list[str], runner: Callable[..., subprocess.CompletedProcess]) -> tuple[int, object]:
+    res = runner(["gh", *args], capture_output=True, text=True, check=False)
+    if res.returncode != 0 or not res.stdout.strip():
+        return res.returncode, None
+    try:
+        return 0, json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return 1, None
+
+
+def _fetch_org_vars(owner: str, runner: Callable[..., subprocess.CompletedProcess]) -> dict[str, OrgVariableMeta]:
+    rc, payload = _gh_json(["api", f"orgs/{owner}/actions/variables?per_page=100"], runner)
+    if rc != 0 or not isinstance(payload, dict):
+        return {}
+    result: dict[str, OrgVariableMeta] = {}
+    for item in payload.get("variables") or []:
+        name = str(item.get("name") or "")
+        vis = str(item.get("visibility") or "all").lower()
+        if not name:
+            continue
+        selected: set[str] = set()
+        if vis == "selected":
+            s_rc, s_payload = _gh_json(
+                ["api", f"orgs/{owner}/actions/variables/{name}/repositories?per_page=100"], runner
+            )
+            if s_rc == 0 and isinstance(s_payload, dict):
+                selected = {str(r.get("name") or "") for r in (s_payload.get("repositories") or [])}
+        result[name] = OrgVariableMeta(name=name, visibility=vis, selected_repos=frozenset(selected))
+    return result
+
+
+def audit_owner_configs(
+    owner: str,
+    *,
+    canonical_sha: str,
+    include_private: bool = False,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> list[ConfigFinding]:
+    """Audit all active repositories in an owner/org namespace."""
+    rc, repos = _gh_json(
+        ["repo", "list", owner, "--limit", "100", "--json", "name,isArchived,visibility,defaultBranchRef"],
+        runner,
+    )
+    if rc != 0 or not isinstance(repos, list):
+        return []
+    org_vars = _fetch_org_vars(owner, runner)
+    findings: list[ConfigFinding] = []
+    for item in repos:
+        if item.get("isArchived"):
+            continue
+        vis = str(item.get("visibility") or "public").lower()
+        if vis == "private" and not include_private:
+            continue
+        slug = f"{owner}/{item['name']}"
+        branch = (item.get("defaultBranchRef") or {}).get("name") or "main"
+
+        act_rc, act_perm = _gh_json(["api", f"repos/{slug}/actions/permissions"], runner)
+        actions_enabled = bool(act_perm.get("enabled")) if (act_rc == 0 and isinstance(act_perm, dict) and "enabled" in act_perm) else None
+
+        rv_rc, rv_payload = _gh_json(["api", f"repos/{slug}/actions/variables?per_page=100"], runner)
+        repo_vars = frozenset(
+            str(v.get("name") or "")
+            for v in ((rv_payload.get("variables") or []) if (rv_rc == 0 and isinstance(rv_payload, dict)) else [])
+            if v.get("name")
+        )
+
+        # Inspect workflow files & policy.json from repo contents
+        wf_rc, wf_list = _gh_json(["api", f"repos/{slug}/contents/.github/workflows"], runner)
+        wf_entries = wf_list if (wf_rc == 0 and isinstance(wf_list, list)) else []
+        has_risk_gate = False
+        uses_gateway = False
+        pinned_shas: list[str] = []
+        for entry in wf_entries:
+            name = str(entry.get("name") or "")
+            if not name.endswith((".yml", ".yaml")):
+                continue
+            if name in {"risk-gate.yml", "engineering-governance.yml"}:
+                has_risk_gate = True
+            c_rc, c_obj = _gh_json(["api", f"repos/{slug}/contents/.github/workflows/{name}"], runner)
+            if c_rc == 0 and isinstance(c_obj, dict) and c_obj.get("content"):
+                text = base64.b64decode(c_obj["content"]).decode("utf-8", errors="ignore")
+                pinned_shas.extend(PIN_RE.findall(text))
+                if GATEWAY_REF_RE.search(text):
+                    uses_gateway = True
+
+        has_enforced_policy = False
+        for pol_path in (".github/governance/policy.json", "governance/policy.json"):
+            p_rc, p_obj = _gh_json(["api", f"repos/{slug}/contents/{pol_path}"], runner)
+            if p_rc == 0 and isinstance(p_obj, dict) and p_obj.get("content"):
+                try:
+                    pol = json.loads(base64.b64decode(p_obj["content"]).decode("utf-8", errors="ignore"))
+                    if pol.get("mode") == "enforce":
+                        has_enforced_policy = True
+                        break
+                except json.JSONDecodeError:
+                    pass
+
+        rs_rc, rs_list = _gh_json(["api", f"repos/{slug}/rulesets"], runner)
+        detailed_rulesets: list[dict] = []
+        if rs_rc == 0 and isinstance(rs_list, list):
+            for rs in rs_list:
+                rid = rs.get("id")
+                if rid is None:
+                    continue
+                d_rc, d_obj = _gh_json(["api", f"repos/{slug}/rulesets/{rid}"], runner)
+                if d_rc == 0 and isinstance(d_obj, dict):
+                    detailed_rulesets.append(d_obj)
+
+        bp_rc, bp_obj = _gh_json(["api", f"repos/{slug}/branches/{branch}/protection"], runner)
+        has_classic_bp: bool | None = True if (bp_rc == 0 and isinstance(bp_obj, dict)) else False
+
+        finding = evaluate_repo_config(
+            slug=slug,
+            visibility=vis,
+            archived=False,
+            actions_enabled=actions_enabled,
+            has_risk_gate_workflow=has_risk_gate,
+            has_enforced_policy=has_enforced_policy,
+            uses_ai_gateway=uses_gateway,
+            repo_vars=repo_vars,
+            org_vars=org_vars,
+            rulesets=detailed_rulesets,
+            has_classic_branch_protection=has_classic_bp,
+            pinned_shas=pinned_shas,
+            canonical_sha=canonical_sha,
+        )
+        if finding:
+            findings.append(finding)
+    return findings
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Read-only cross-org GitHub config & Ruleset audit.")
+    parser.add_argument(
+        "--owners",
+        nargs="+",
+        default=["CodeGovernanceLab", "QuantStrategyLab", "Pigbibi", "PigbibiGovOps", "GdeiAssistant"],
+    )
+    parser.add_argument("--canonical-sha", default="", help="Expected 40-char PrGovernance SHA")
+    parser.add_argument("--include-private", action="store_true", help="Include private repositories (use only in private logs/local runs)")
+    parser.add_argument("--fail-on-findings", action="store_true", help="Exit non-zero when any finding is detected")
+    args = parser.parse_args(argv)
+
+    all_findings: list[ConfigFinding] = []
+    for owner in args.owners:
+        all_findings.extend(
+            audit_owner_configs(owner, canonical_sha=args.canonical_sha, include_private=args.include_private)
+        )
+    for f in all_findings:
+        print(f"- [{f.visibility}] {f.repo}: {'; '.join(f.issues)}")
+    print(f"Total repos with config findings: {len(all_findings)}")
+    return 1 if (args.fail_on_findings and all_findings) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
