@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import subprocess
@@ -185,11 +186,115 @@ def _fetch_org_vars(owner: str, runner: Callable[..., subprocess.CompletedProces
     return result
 
 
+def _fetch_gateway_repos(owner: str, runner: Callable[..., subprocess.CompletedProcess]) -> frozenset[str]:
+    """Return repository names under owner that reference the central AI gateway action."""
+    rc, payload = _gh_json(
+        ["search", "code", "gateway-token", "--owner", owner, "--limit", "100", "--json", "repository"],
+        runner,
+    )
+    if rc != 0 or not isinstance(payload, list):
+        return frozenset()
+    names: set[str] = set()
+    for item in payload:
+        repo = item.get("repository") if isinstance(item, dict) else None
+        if isinstance(repo, dict) and repo.get("name"):
+            names.add(str(repo["name"]))
+    return frozenset(names)
+
+
+def _audit_single_repo(
+    owner: str,
+    item: dict,
+    *,
+    canonical_sha: str,
+    org_vars: dict[str, OrgVariableMeta],
+    gateway_repos: frozenset[str],
+    runner: Callable[..., subprocess.CompletedProcess],
+) -> ConfigFinding | None:
+    vis = str(item.get("visibility") or "public").lower()
+    repo_name = str(item["name"])
+    slug = f"{owner}/{repo_name}"
+    branch = (item.get("defaultBranchRef") or {}).get("name") or "main"
+
+    act_rc, act_perm = _gh_json(["api", f"repos/{slug}/actions/permissions"], runner)
+    actions_enabled = (
+        bool(act_perm.get("enabled"))
+        if (act_rc == 0 and isinstance(act_perm, dict) and "enabled" in act_perm)
+        else None
+    )
+
+    rv_rc, rv_payload = _gh_json(["api", f"repos/{slug}/actions/variables?per_page=100"], runner)
+    repo_vars = frozenset(
+        str(v.get("name") or "")
+        for v in ((rv_payload.get("variables") or []) if (rv_rc == 0 and isinstance(rv_payload, dict)) else [])
+        if v.get("name")
+    )
+
+    wf_rc, wf_list = _gh_json(["api", f"repos/{slug}/contents/.github/workflows"], runner)
+    wf_entries = wf_list if (wf_rc == 0 and isinstance(wf_list, list)) else []
+    wf_names = {str(e.get("name") or "") for e in wf_entries if str(e.get("name") or "").endswith((".yml", ".yaml"))}
+    has_risk_gate = bool(wf_names & {"risk-gate.yml", "engineering-governance.yml"})
+    uses_gateway = repo_name in gateway_repos
+    pinned_shas: list[str] = []
+
+    # Check governance workflows for PrGovernance SHA pins
+    for name in sorted(wf_names & {"risk-gate.yml", "gitleaks.yml", "engineering-governance.yml", "autoland.yml"}):
+        c_rc, c_obj = _gh_json(["api", f"repos/{slug}/contents/.github/workflows/{name}"], runner)
+        if c_rc == 0 and isinstance(c_obj, dict) and c_obj.get("content"):
+            text = base64.b64decode(c_obj["content"]).decode("utf-8", errors="ignore")
+            pinned_shas.extend(PIN_RE.findall(text))
+            if GATEWAY_REF_RE.search(text):
+                uses_gateway = True
+
+    has_enforced_policy = False
+    for pol_path in (".github/governance/policy.json", "governance/policy.json"):
+        p_rc, p_obj = _gh_json(["api", f"repos/{slug}/contents/{pol_path}"], runner)
+        if p_rc == 0 and isinstance(p_obj, dict) and p_obj.get("content"):
+            try:
+                pol = json.loads(base64.b64decode(p_obj["content"]).decode("utf-8", errors="ignore"))
+                if pol.get("mode") == "enforce":
+                    has_enforced_policy = True
+                    break
+            except json.JSONDecodeError:
+                pass
+
+    rs_rc, rs_list = _gh_json(["api", f"repos/{slug}/rulesets"], runner)
+    detailed_rulesets: list[dict] = []
+    if rs_rc == 0 and isinstance(rs_list, list):
+        for rs in rs_list:
+            rid = rs.get("id")
+            if rid is None:
+                continue
+            d_rc, d_obj = _gh_json(["api", f"repos/{slug}/rulesets/{rid}"], runner)
+            if d_rc == 0 and isinstance(d_obj, dict):
+                detailed_rulesets.append(d_obj)
+
+    bp_rc, bp_obj = _gh_json(["api", f"repos/{slug}/branches/{branch}/protection"], runner)
+    has_classic_bp: bool | None = True if (bp_rc == 0 and isinstance(bp_obj, dict)) else False
+
+    return evaluate_repo_config(
+        slug=slug,
+        visibility=vis,
+        archived=False,
+        actions_enabled=actions_enabled,
+        has_risk_gate_workflow=has_risk_gate,
+        has_enforced_policy=has_enforced_policy,
+        uses_ai_gateway=uses_gateway,
+        repo_vars=repo_vars,
+        org_vars=org_vars,
+        rulesets=detailed_rulesets,
+        has_classic_branch_protection=has_classic_bp,
+        pinned_shas=pinned_shas,
+        canonical_sha=canonical_sha,
+    )
+
+
 def audit_owner_configs(
     owner: str,
     *,
     canonical_sha: str,
     include_private: bool = False,
+    max_workers: int = 8,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> list[ConfigFinding]:
     """Audit all active repositories in an owner/org namespace."""
@@ -200,89 +305,29 @@ def audit_owner_configs(
     if rc != 0 or not isinstance(repos, list):
         return []
     org_vars = _fetch_org_vars(owner, runner)
+    gateway_repos = _fetch_gateway_repos(owner, runner)
+    targets = [
+        item
+        for item in repos
+        if not item.get("isArchived")
+        and (include_private or str(item.get("visibility") or "public").lower() != "private")
+    ]
     findings: list[ConfigFinding] = []
-    for item in repos:
-        if item.get("isArchived"):
-            continue
-        vis = str(item.get("visibility") or "public").lower()
-        if vis == "private" and not include_private:
-            continue
-        slug = f"{owner}/{item['name']}"
-        branch = (item.get("defaultBranchRef") or {}).get("name") or "main"
-
-        act_rc, act_perm = _gh_json(["api", f"repos/{slug}/actions/permissions"], runner)
-        actions_enabled = bool(act_perm.get("enabled")) if (act_rc == 0 and isinstance(act_perm, dict) and "enabled" in act_perm) else None
-
-        rv_rc, rv_payload = _gh_json(["api", f"repos/{slug}/actions/variables?per_page=100"], runner)
-        repo_vars = frozenset(
-            str(v.get("name") or "")
-            for v in ((rv_payload.get("variables") or []) if (rv_rc == 0 and isinstance(rv_payload, dict)) else [])
-            if v.get("name")
-        )
-
-        # Inspect workflow files & policy.json from repo contents
-        wf_rc, wf_list = _gh_json(["api", f"repos/{slug}/contents/.github/workflows"], runner)
-        wf_entries = wf_list if (wf_rc == 0 and isinstance(wf_list, list)) else []
-        has_risk_gate = False
-        uses_gateway = False
-        pinned_shas: list[str] = []
-        for entry in wf_entries:
-            name = str(entry.get("name") or "")
-            if not name.endswith((".yml", ".yaml")):
-                continue
-            if name in {"risk-gate.yml", "engineering-governance.yml"}:
-                has_risk_gate = True
-            c_rc, c_obj = _gh_json(["api", f"repos/{slug}/contents/.github/workflows/{name}"], runner)
-            if c_rc == 0 and isinstance(c_obj, dict) and c_obj.get("content"):
-                text = base64.b64decode(c_obj["content"]).decode("utf-8", errors="ignore")
-                pinned_shas.extend(PIN_RE.findall(text))
-                if GATEWAY_REF_RE.search(text):
-                    uses_gateway = True
-
-        has_enforced_policy = False
-        for pol_path in (".github/governance/policy.json", "governance/policy.json"):
-            p_rc, p_obj = _gh_json(["api", f"repos/{slug}/contents/{pol_path}"], runner)
-            if p_rc == 0 and isinstance(p_obj, dict) and p_obj.get("content"):
-                try:
-                    pol = json.loads(base64.b64decode(p_obj["content"]).decode("utf-8", errors="ignore"))
-                    if pol.get("mode") == "enforce":
-                        has_enforced_policy = True
-                        break
-                except json.JSONDecodeError:
-                    pass
-
-        rs_rc, rs_list = _gh_json(["api", f"repos/{slug}/rulesets"], runner)
-        detailed_rulesets: list[dict] = []
-        if rs_rc == 0 and isinstance(rs_list, list):
-            for rs in rs_list:
-                rid = rs.get("id")
-                if rid is None:
-                    continue
-                d_rc, d_obj = _gh_json(["api", f"repos/{slug}/rulesets/{rid}"], runner)
-                if d_rc == 0 and isinstance(d_obj, dict):
-                    detailed_rulesets.append(d_obj)
-
-        bp_rc, bp_obj = _gh_json(["api", f"repos/{slug}/branches/{branch}/protection"], runner)
-        has_classic_bp: bool | None = True if (bp_rc == 0 and isinstance(bp_obj, dict)) else False
-
-        finding = evaluate_repo_config(
-            slug=slug,
-            visibility=vis,
-            archived=False,
-            actions_enabled=actions_enabled,
-            has_risk_gate_workflow=has_risk_gate,
-            has_enforced_policy=has_enforced_policy,
-            uses_ai_gateway=uses_gateway,
-            repo_vars=repo_vars,
-            org_vars=org_vars,
-            rulesets=detailed_rulesets,
-            has_classic_branch_protection=has_classic_bp,
-            pinned_shas=pinned_shas,
-            canonical_sha=canonical_sha,
-        )
-        if finding:
-            findings.append(finding)
-    return findings
+    with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+        for finding in pool.map(
+            lambda item: _audit_single_repo(
+                owner,
+                item,
+                canonical_sha=canonical_sha,
+                org_vars=org_vars,
+                gateway_repos=gateway_repos,
+                runner=runner,
+            ),
+            targets,
+        ):
+            if finding:
+                findings.append(finding)
+    return sorted(findings, key=lambda f: f.repo)
 
 
 def main(argv: list[str] | None = None) -> int:
