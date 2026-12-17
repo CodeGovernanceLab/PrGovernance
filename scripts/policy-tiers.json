@@ -45,7 +45,6 @@
     "QuantStrategyLab/IBKRGatewayManager": "strict",
     "QuantStrategyLab/InteractiveBrokersPlatform": "strict",
     "QuantStrategyLab/LongBridgePlatform": "strict",
-    "QuantStrategyLab/QuantAIService": "standard",
     "QuantStrategyLab/QuantAdvisorResearch": "standard",
     "QuantStrategyLab/QuantInternalOps": "strict",
     "QuantStrategyLab/QuantPlatformKit": "strict",

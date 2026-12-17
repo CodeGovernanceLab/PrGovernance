@@ -52,7 +52,7 @@ test('the manifest gives every repository a documented tier', () => {
     assert.equal(typeof manifest.tiers[tier].require_clearing_label_on_r2, 'boolean');
     assert.equal(typeof manifest.tiers[tier].require_owner_approval_on_r2, 'boolean');
   }
-  assert.ok(Object.keys(manifest.repositories).length >= 35);
+  assert.ok(Object.keys(manifest.repositories).length >= 34);
 });
 
 test('extractRiskGatePin and isPinAtLeast guard against outdated PrGovernance pins', async () => {
