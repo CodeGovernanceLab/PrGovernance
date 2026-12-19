@@ -29,6 +29,7 @@ from typing import Callable
 PIN_RE = re.compile(r"CodeGovernanceLab/PrGovernance/pr-governance@([0-9a-f]{40})")
 GATEWAY_REF_RE = re.compile(r"(CodeGovernanceLab/AiTaskService/\.github/actions/gateway-token|\bAI_GATEWAY_URL\b)")
 DEFAULT_REQUIRED_GOV_VARS = ("RISK_GATE_OWNER", "GOVERNANCE_REVIEWERS_JSON")
+GOVERNANCE_CHECKS = ("risk-gate", "pr-template", "ai-review")
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,56 @@ def is_var_visible(
             return False
         return repo_name in meta.selected_repos
     return False
+
+
+def _required_checks(rs: dict) -> list[dict] | None:
+    rules = [
+        rule for rule in (rs.get("rules") or [])
+        if isinstance(rule, dict) and rule.get("type") == "required_status_checks"
+    ]
+    if not rules:
+        return None
+    return [
+        check for rule in rules
+        for check in ((rule.get("parameters") or {}).get("required_status_checks") or [])
+    ]
+
+
+def _audit_required_checks(
+    rulesets: list[dict], has_enforced_policy: bool, has_risk_gate_workflow: bool, issues: list[str]
+) -> bool:
+    """Report active check rules and return whether any such rule exists."""
+    required = set()
+    has_rule = False
+    for rs in rulesets:
+        if rs.get("enforcement") != "active":
+            continue
+        checks = _required_checks(rs)
+        if checks is None:
+            continue
+        has_rule = True
+        name = rs.get("name", rs.get("id"))
+        if has_enforced_policy and not rs.get("bypass_actors"):
+            issues.append(
+                f"ruleset '{name}' enforces required_status_checks with empty bypass_actors (admin recovery deadlock risk)"
+            )
+        required.update(check["context"] for check in checks)
+        unpinned = [check["context"] for check in checks if not _is_pinned(check)]
+        if unpinned:
+            issues.append(
+                f"ruleset '{name}' has {len(unpinned)} required check(s) not pinned to an app ({', '.join(unpinned)})"
+            )
+
+    if has_rule and has_enforced_policy and has_risk_gate_workflow:
+        missing = [context for context in GOVERNANCE_CHECKS if context not in required]
+        if missing:
+            issues.append(f"governance checks published but not required: {', '.join(missing)}")
+    return has_rule
+
+
+def _is_pinned(check: dict) -> bool:
+    app_id = check.get("integration_id")
+    return type(app_id) is int and app_id > 0
 
 
 def evaluate_repo_config(
@@ -138,17 +189,7 @@ def evaluate_repo_config(
         if stale:
             issues.append(f"stale PrGovernance SHA ({', '.join(stale)} != {canonical_sha[:8]})")
 
-    active_rulesets = [r for r in (rulesets or []) if r.get("enforcement") == "active"]
-    has_rsc_ruleset = False
-    for rs in active_rulesets:
-        rule_types = {rule.get("type") for rule in (rs.get("rules") or []) if isinstance(rule, dict)}
-        if "required_status_checks" in rule_types:
-            has_rsc_ruleset = True
-            bypass = rs.get("bypass_actors") or []
-            if has_enforced_policy and not bypass:
-                issues.append(
-                    f"ruleset '{rs.get('name', rs.get('id'))}' enforces required_status_checks with empty bypass_actors (admin recovery deadlock risk)"
-                )
+    has_rsc_ruleset = _audit_required_checks(rulesets or [], has_enforced_policy, has_risk_gate_workflow, issues)
     if visibility.lower() == "public" and not has_rsc_ruleset and has_classic_branch_protection is False:
         issues.append("missing default-branch protection/ruleset")
 
