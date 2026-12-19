@@ -1,0 +1,77 @@
+name: Weekly Release Train
+
+on:
+  schedule:
+    - cron: '30 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Target 40-char PrGovernance main SHA (defaults to current commit)'
+        required: false
+        default: ''
+        type: string
+      org:
+        description: 'Optional GitHub owner/org filter'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Preview pending combined pin+policy updates without opening PRs'
+        required: false
+        default: true
+        type: boolean
+
+permissions: {}
+
+jobs:
+  preview-train:
+    name: Preview weekly release train (read-only)
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run != false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Preview combined release train
+        env:
+          GH_TOKEN: ${{ secrets.ORG_AUDIT_TOKEN || github.token }}
+          INPUT_SHA: ${{ inputs.sha || github.sha }}
+          INPUT_ORG: ${{ inputs.org || '' }}
+        run: |
+          set -euo pipefail
+          args=(--sha "$INPUT_SHA" --dry-run)
+          if [ -n "$INPUT_ORG" ]; then
+            args+=(--org "$INPUT_ORG")
+          fi
+          node scripts/sync-release-train.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  apply-train:
+    name: Open weekly release train PRs (write token)
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open combined release train PRs
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TRAIN_WRITE_TOKEN }}
+          INPUT_SHA: ${{ inputs.sha || github.sha }}
+          INPUT_ORG: ${{ inputs.org || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "ERROR: RELEASE_TRAIN_WRITE_TOKEN is required when dry_run=false (read-only ORG_AUDIT_TOKEN is never used for writes)." >&2
+            exit 1
+          fi
+          args=(--sha "$INPUT_SHA")
+          if [ -n "$INPUT_ORG" ]; then
+            args+=(--org "$INPUT_ORG")
+          fi
+          node scripts/sync-release-train.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

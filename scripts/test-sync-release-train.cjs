@@ -1,0 +1,317 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const load = () => import('./sync-release-train.mjs');
+
+const OLD_SHA = '1'.repeat(40);
+const NEW_SHA = 'a'.repeat(40);
+
+test('planRepoReleaseTrain combines workflow pin and policy tier into one plan', async () => {
+  const { planRepoReleaseTrain, buildTrainPrContent, trainBranchName } = await load();
+  const plan = planRepoReleaseTrain({
+    workflows: [
+      {
+        path: '.github/workflows/risk-gate.yml',
+        blobSha: 'blob-wf',
+        content: `jobs:\n  gate:\n    uses: CodeGovernanceLab/PrGovernance/.github/workflows/risk-gate.yml@${OLD_SHA}\n`,
+      },
+      {
+        path: '.github/workflows/ci.yml',
+        blobSha: 'blob-ci',
+        content: 'steps:\n  - uses: actions/checkout@' + '2'.repeat(40) + '\n',
+      },
+    ],
+    policy: {
+      blocking_severity: 'P2',
+      block_unresolved_threads: true,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: true,
+      owner_approval_paths: ['.github/workflows'],
+    },
+    policyBlobSha: 'blob-pol',
+    targetSha: NEW_SHA,
+    tierName: 'standard',
+    tier: {
+      blocking_severity: 'P1',
+      block_unresolved_threads: false,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: false,
+    },
+    pinAtLeastMin: false,
+  });
+
+  assert.equal(plan.hasChanges, true);
+  assert.equal(plan.pinUpdates.length, 1);
+  assert.equal(plan.pinUpdates[0].path, '.github/workflows/risk-gate.yml');
+  assert.match(plan.pinUpdates[0].nextContent, new RegExp(`@${NEW_SHA}`));
+  assert.ok(plan.policyUpdate);
+  const parsedPolicy = JSON.parse(plan.policyUpdate.nextContent);
+  assert.equal(parsedPolicy.blocking_severity, 'P1');
+  assert.equal(parsedPolicy.require_owner_approval_on_r2, false);
+  assert.deepEqual(parsedPolicy.owner_approval_paths, ['.github/workflows']);
+
+  const { title, body } = buildTrainPrContent(plan, NEW_SHA);
+  assert.equal(trainBranchName(NEW_SHA), `chore/pr-governance-train-${NEW_SHA.slice(0, 8)}`);
+  assert.ok(title.length <= 72, `title too long: ${title}`);
+  assert.match(title, /pin \+ standard policy/);
+  assert.match(body, /## What changed\n\n- Pinned/);
+  assert.match(body, /Synced `\.github\/governance\/policy\.json`/);
+});
+
+test('planRepoReleaseTrain skips repo already synced on pin and policy', async () => {
+  const { planRepoReleaseTrain } = await load();
+  const plan = planRepoReleaseTrain({
+    workflows: [
+      {
+        path: '.github/workflows/risk-gate.yml',
+        content: `uses: CodeGovernanceLab/PrGovernance/pr-governance@${NEW_SHA}\n`,
+      },
+    ],
+    policy: {
+      blocking_severity: 'P1',
+      block_unresolved_threads: false,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: false,
+    },
+    targetSha: NEW_SHA,
+    tierName: 'standard',
+    tier: {
+      blocking_severity: 'P1',
+      block_unresolved_threads: false,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: false,
+    },
+    pinAtLeastMin: true,
+  });
+  assert.equal(plan.hasChanges, false);
+  assert.equal(plan.pinUpdates.length, 0);
+  assert.equal(plan.policyUpdate, null);
+});
+
+test('planRepoReleaseTrain skips policy update when existing pin predates minimum and no pin bump happens', async () => {
+  const { planRepoReleaseTrain } = await load();
+  const plan = planRepoReleaseTrain({
+    workflows: [
+      {
+        path: '.github/workflows/risk-gate.yml',
+        content: `uses: CodeGovernanceLab/PrGovernance/pr-governance@${NEW_SHA}\n`,
+      },
+    ],
+    policy: {
+      blocking_severity: 'P2',
+      block_unresolved_threads: true,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: true,
+    },
+    targetSha: NEW_SHA,
+    tierName: 'standard',
+    tier: {
+      blocking_severity: 'P1',
+      block_unresolved_threads: false,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: false,
+    },
+    pinAtLeastMin: false,
+  });
+  assert.equal(plan.hasChanges, false);
+  assert.equal(plan.policyUpdate, null);
+  assert.match(plan.policySkippedReason, /predates/);
+});
+
+test('findOpenTrainOrConflictPr defers on open pin/policy/train/retire PRs but ignores target branch', async () => {
+  const { findOpenTrainOrConflictPr } = await load();
+  const target = 'chore/pr-governance-train-aaaaaaaa';
+  assert.equal(findOpenTrainOrConflictPr([{ number: 1, head: { ref: target } }], target), null);
+  assert.equal(findOpenTrainOrConflictPr([{ number: 2, head: { ref: 'feat/x' } }], target), null);
+  const older = findOpenTrainOrConflictPr([{ number: 3, head: { ref: 'chore/pin-prgovernance-bbbbbbbb' } }], target);
+  assert.equal(older?.kind, 'existing-governance-pr');
+  assert.equal(older?.pr?.number, 3);
+  const retire = findOpenTrainOrConflictPr([{ number: 4, head: { ref: 'chore/retire-old' } }], target);
+  assert.equal(retire?.kind, 'conflict');
+});
+
+test('resolveTargetRepositories unions repos.json and policy-tiers.json with org filtering', async () => {
+  const { resolveTargetRepositories } = await load();
+  const repos = resolveTargetRepositories(
+    ['--org', 'OrgA'],
+    { repositories: ['OrgA/Repo1', 'OrgB/Repo2'] },
+    { repositories: { 'OrgA/Repo3': 'standard', 'OrgA/Repo1': 'strict' } },
+  );
+  assert.deepEqual(repos, ['OrgA/Repo1', 'OrgA/Repo3']);
+});
+
+test('formatTrainSummaryMarkdown renders counts and lists cleanly', async () => {
+  const { formatTrainSummaryMarkdown } = await load();
+  const md = formatTrainSummaryMarkdown(
+    {
+      opened: [{ repo: 'OrgA/Repo1', summary: 'would update (pin 1 workflow(s))' }],
+      skipped: ['OrgA/Repo2'],
+      deferred: [{ repo: 'OrgA/Repo3', reason: 'open PR #9' }],
+      failed: [],
+    },
+    NEW_SHA,
+    true,
+  );
+  assert.match(md, /Weekly Release Train/);
+  assert.match(md, /Opened \/ planned: 1/);
+  assert.match(md, /OrgA\/Repo1/);
+  assert.match(md, /OrgA\/Repo3/);
+});
+
+test('planRepoReleaseTrain refuses policy update when historical targetSha predates minimum pin', async () => {
+  const { planRepoReleaseTrain } = await load();
+  const plan = planRepoReleaseTrain({
+    workflows: [
+      {
+        path: '.github/workflows/risk-gate.yml',
+        content: `uses: CodeGovernanceLab/PrGovernance/.github/workflows/risk-gate.yml@${OLD_SHA}\n`,
+      },
+    ],
+    policy: {
+      blocking_severity: 'P2',
+      block_unresolved_threads: true,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: true,
+    },
+    targetSha: NEW_SHA,
+    tierName: 'standard',
+    tier: {
+      blocking_severity: 'P1',
+      block_unresolved_threads: false,
+      require_clearing_label_on_r2: true,
+      require_owner_approval_on_r2: false,
+    },
+    pinAtLeastMin: true,
+    targetPinAtLeastMin: false,
+  });
+  assert.equal(plan.pinUpdates.length, 1);
+  assert.equal(plan.policyUpdate, null);
+  assert.match(plan.policySkippedReason, /target pin predates/);
+});
+
+test('planExistingBranchRecovery recovers unopened train branch ahead of base', async () => {
+  const { planExistingBranchRecovery, buildTrainPrContent } = await load();
+  const tier = {
+    blocking_severity: 'P1',
+    block_unresolved_threads: false,
+    require_clearing_label_on_r2: true,
+    require_owner_approval_on_r2: false,
+  };
+  const targetBranch = `chore/pr-governance-train-${NEW_SHA.slice(0, 8)}`;
+
+  const recovered = planExistingBranchRecovery({
+    branchExists: true,
+    planHasChanges: false,
+    openPulls: [],
+    targetBranch,
+    aheadBy: 2,
+    changedFiles: [
+      { filename: '.github/workflows/risk-gate.yml' },
+      { filename: '.github/governance/policy.json' },
+    ],
+    tierName: 'standard',
+    tier,
+    pinAtLeastMin: true,
+    targetPinAtLeastMin: true,
+  });
+  assert.ok(recovered);
+  assert.equal(recovered.recoveredFromBranch, true);
+  assert.equal(recovered.pinUpdates.length, 1);
+  assert.equal(recovered.policyUpdate?.tierName, 'standard');
+  const { title, body } = buildTrainPrContent(recovered, NEW_SHA);
+  assert.match(title, /pin \+ standard policy/);
+  assert.match(body, /Pinned/);
+
+  // Recovery refuses policy update when branch/target pin predates MIN_POLICY_PIN_SHA.
+  assert.equal(
+    planExistingBranchRecovery({
+      branchExists: true,
+      planHasChanges: false,
+      openPulls: [],
+      targetBranch,
+      aheadBy: 2,
+      changedFiles: [
+        { filename: '.github/workflows/risk-gate.yml' },
+        { filename: '.github/governance/policy.json' },
+      ],
+      tierName: 'standard',
+      tier,
+      pinAtLeastMin: false,
+      targetPinAtLeastMin: true,
+    }),
+    null,
+  );
+  assert.equal(
+    planExistingBranchRecovery({
+      branchExists: true,
+      planHasChanges: false,
+      openPulls: [],
+      targetBranch,
+      aheadBy: 2,
+      changedFiles: [
+        { filename: '.github/workflows/risk-gate.yml' },
+        { filename: '.github/governance/policy.json' },
+      ],
+      tierName: 'standard',
+      tier,
+      pinAtLeastMin: true,
+      targetPinAtLeastMin: false,
+    }),
+    null,
+  );
+
+  assert.equal(
+    planExistingBranchRecovery({
+      branchExists: true,
+      planHasChanges: false,
+      openPulls: [{ head: { ref: targetBranch } }],
+      targetBranch,
+      aheadBy: 2,
+      changedFiles: [{ filename: '.github/workflows/risk-gate.yml' }],
+      tierName: 'standard',
+      tier,
+      pinAtLeastMin: true,
+      targetPinAtLeastMin: true,
+    }),
+    null,
+  );
+  assert.equal(
+    planExistingBranchRecovery({
+      branchExists: true,
+      planHasChanges: false,
+      openPulls: [],
+      targetBranch,
+      aheadBy: 0,
+      changedFiles: [{ filename: '.github/workflows/risk-gate.yml' }],
+      tierName: 'standard',
+      tier,
+      pinAtLeastMin: true,
+      targetPinAtLeastMin: true,
+    }),
+    null,
+  );
+});
+
+test('replacePrGovernanceUses rewrites only targeted uses lines without corrupting other refs', async () => {
+  const { replacePrGovernanceUses } = await load();
+  const sample = [
+    'on:',
+    '  push:',
+    '    branches: [main]',
+    'jobs:',
+    '  gate:',
+    '    uses: CodeGovernanceLab/PrGovernance/.github/workflows/risk-gate.yml@main # pin',
+    '  other:',
+    '    steps:',
+    '      - run: echo "branch is main"',
+    '      - uses: actions/checkout@main',
+  ].join('\n');
+  const { refs, nextContent } = replacePrGovernanceUses(sample, NEW_SHA);
+  assert.deepEqual(refs, ['main']);
+  assert.match(nextContent, new RegExp(`risk-gate\\.yml@${NEW_SHA} # pin`));
+  assert.match(nextContent, /branches: \[main\]/);
+  assert.match(nextContent, /echo "branch is main"/);
+  assert.match(nextContent, /actions\/checkout@main/);
+});
