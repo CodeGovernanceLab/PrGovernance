@@ -206,6 +206,7 @@ organization community-health files.
 | `scripts/file_size_ratchet.py` | file-size ratchet for `mode: ratchet` and reusable hygiene |
 | `scripts/complexity_ratchet.py` | Python McCabe complexity and function-length ratchet |
 | `scripts/test_integrity_ratchet.py` | blocks newly added unreasoned test skips and bare suppressions |
+| `scripts/docs_quality_ratchet.py` | blocks newly added doc anti-patterns (host paths, diary headings, audit tags, filler, line-count growth; optional `--language en`) |
 | `scripts/workflow_name_ratchet.py` | advisory workflow `secrets.*` / `vars.*` naming check |
 | `scripts/install-gitleaks.sh` | checksum-verified Gitleaks 8.30.1 |
 | `.gitleaks.toml` | organization rules and narrow synthetic allowlists |
