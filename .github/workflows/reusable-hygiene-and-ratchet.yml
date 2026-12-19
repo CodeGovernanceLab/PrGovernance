@@ -34,7 +34,7 @@ on:
         required: false
         default: true
       report_only:
-        description: Report file-size and complexity/function-length ratchet violations as warnings instead of failing
+        description: Report file-size, complexity/function-length, and documentation quality ratchet violations as warnings instead of failing
         type: boolean
         required: false
         default: false

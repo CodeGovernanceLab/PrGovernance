@@ -78,6 +78,54 @@ class DocsQualityRatchetTests(unittest.TestCase):
         fenced = dqr.fenced_lines_in_text("intro\n```bash\necho hi\n```\noutro\n")
         self.assertEqual(fenced, {2, 3, 4})
 
+    def test_parses_quoted_non_ascii_spaces_and_double_plus_lines(self):
+        diff = (
+            'diff --git "a/docs/\\344\\270\\255\\346\\226\\207.md" "b/docs/\\344\\270\\255\\346\\226\\207.md"\n'
+            '--- "a/docs/\\344\\270\\255\\346\\226\\207.md"\n'
+            '+++ "b/docs/\\344\\270\\255\\346\\226\\207.md"\n'
+            "@@ -1,0 +1,2 @@\n"
+            "+++literal double plus\n"
+            "+normal line\n"
+            "diff --git a/docs/space name.MD b/docs/space name.MD\n"
+            "--- a/docs/space name.MD\n"
+            "+++ b/docs/space name.MD\t\n"
+            "@@ -1,0 +1,1 @@\n"
+            "+See /Users/alice/tmp\n"
+        )
+        added = dqr.parse_added_lines(diff)
+        self.assertEqual(
+            added,
+            [
+                ("docs/中文.md", 1, "++literal double plus"),
+                ("docs/中文.md", 2, "normal line"),
+                ("docs/space name.MD", 1, "See /Users/alice/tmp"),
+            ],
+        )
+        violations = dqr.evaluate_added_lines(added)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("docs/space name.MD:1:", violations[0])
+
+    def test_nested_and_mismatched_fences_preserve_enclosing_block(self):
+        doc = (
+            "outside\n"
+            "````markdown\n"
+            "```python\n"
+            "~~~still fenced~~~\n"
+            "```\n"
+            "## 2026-12-19 inside 4-backtick block\n"
+            "````\n"
+            "after\n"
+        )
+        fenced = dqr.fenced_lines_in_text(doc)
+        self.assertEqual(fenced, {2, 3, 4, 5, 6, 7})
+        self.assertEqual(
+            dqr.evaluate_added_lines(
+                [("docs/guide.md", 6, "## 2026-12-19 inside 4-backtick block")],
+                fenced_by_file={"docs/guide.md": fenced},
+            ),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
