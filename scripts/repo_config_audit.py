@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import fnmatch
 import json
 import re
 import subprocess
@@ -87,36 +88,67 @@ def _required_checks(rs: dict) -> list[dict] | None:
     ]
 
 
+def _matches_ref_patterns(patterns: list[str], branch_ref: str) -> bool:
+    for pattern in patterns:
+        if pattern in ("~DEFAULT_BRANCH", "~ALL", branch_ref):
+            return True
+        if not pattern.startswith("~") and fnmatch.fnmatchcase(branch_ref, pattern):
+            return True
+    return False
+
+
+def _applies_to_default_branch(rs: dict, default_branch: str) -> bool:
+    target = rs.get("target")
+    if target is not None and target != "branch":
+        return False
+    conditions = rs.get("conditions")
+    if not isinstance(conditions, dict):
+        return True
+    ref_name = conditions.get("ref_name")
+    if not isinstance(ref_name, dict):
+        return True
+    branch_ref = f"refs/heads/{default_branch}"
+    include = [str(p) for p in (ref_name.get("include") or [])]
+    exclude = [str(p) for p in (ref_name.get("exclude") or [])]
+    return _matches_ref_patterns(include, branch_ref) and not _matches_ref_patterns(exclude, branch_ref)
+
+
 def _audit_required_checks(
-    rulesets: list[dict], has_enforced_policy: bool, has_risk_gate_workflow: bool, issues: list[str]
+    rulesets: list[dict],
+    has_enforced_policy: bool,
+    has_risk_gate_workflow: bool,
+    issues: list[str],
+    default_branch: str = "main",
 ) -> bool:
-    """Report active check rules and return whether any such rule exists."""
+    """Report active check rules and return whether any default-branch check rule exists."""
     required = set()
-    has_rule = False
+    has_default_branch_rule = False
     for rs in rulesets:
         if rs.get("enforcement") != "active":
             continue
         checks = _required_checks(rs)
         if checks is None:
             continue
-        has_rule = True
+        applies_default = _applies_to_default_branch(rs, default_branch)
+        if applies_default:
+            has_default_branch_rule = True
+            required.update(check["context"] for check in checks)
         name = rs.get("name", rs.get("id"))
         if has_enforced_policy and not rs.get("bypass_actors"):
             issues.append(
                 f"ruleset '{name}' enforces required_status_checks with empty bypass_actors (admin recovery deadlock risk)"
             )
-        required.update(check["context"] for check in checks)
         unpinned = [check["context"] for check in checks if not _is_pinned(check)]
         if unpinned:
             issues.append(
                 f"ruleset '{name}' has {len(unpinned)} required check(s) not pinned to an app ({', '.join(unpinned)})"
             )
 
-    if has_rule and has_enforced_policy and has_risk_gate_workflow:
+    if has_enforced_policy and has_risk_gate_workflow:
         missing = [context for context in GOVERNANCE_CHECKS if context not in required]
         if missing:
             issues.append(f"governance checks published but not required: {', '.join(missing)}")
-    return has_rule
+    return has_default_branch_rule
 
 
 def _is_pinned(check: dict) -> bool:
@@ -139,6 +171,7 @@ def evaluate_repo_config(
     has_classic_branch_protection: bool | None,
     pinned_shas: list[str],
     canonical_sha: str,
+    default_branch: str = "main",
     required_gov_vars: tuple[str, ...] = DEFAULT_REQUIRED_GOV_VARS,
     free_org_selected_blocks_private: bool = True,
 ) -> ConfigFinding | None:
@@ -189,7 +222,9 @@ def evaluate_repo_config(
         if stale:
             issues.append(f"stale PrGovernance SHA ({', '.join(stale)} != {canonical_sha[:8]})")
 
-    has_rsc_ruleset = _audit_required_checks(rulesets or [], has_enforced_policy, has_risk_gate_workflow, issues)
+    has_rsc_ruleset = _audit_required_checks(
+        rulesets or [], has_enforced_policy, has_risk_gate_workflow, issues, default_branch=default_branch
+    )
     if visibility.lower() == "public" and not has_rsc_ruleset and has_classic_branch_protection is False:
         issues.append("missing default-branch protection/ruleset")
 
@@ -327,6 +362,7 @@ def _audit_single_repo(
         has_classic_branch_protection=has_classic_bp,
         pinned_shas=pinned_shas,
         canonical_sha=canonical_sha,
+        default_branch=branch,
     )
 
 

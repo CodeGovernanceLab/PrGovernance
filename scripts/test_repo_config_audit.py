@@ -53,6 +53,90 @@ class RepoConfigAuditTests(unittest.TestCase):
             "governance checks published but not required: risk-gate, pr-template, ai-review",
         ))
 
+    def test_missing_governance_reported_without_any_check_ruleset(self):
+        finding = evaluate_repo_config(
+            slug="example/private-repo", visibility="private", archived=False, actions_enabled=True,
+            has_risk_gate_workflow=True, has_enforced_policy=True, uses_ai_gateway=False,
+            repo_vars=frozenset({"RISK_GATE_OWNER", "GOVERNANCE_REVIEWERS_JSON"}), org_vars={},
+            rulesets=[], has_classic_branch_protection=False, pinned_shas=[], canonical_sha="",
+        )
+        self.assertIsNotNone(finding)
+        self.assertEqual(
+            finding.issues,
+            ("governance checks published but not required: risk-gate, pr-template, ai-review",),
+        )
+
+    def test_release_only_ruleset_does_not_cover_default_branch(self):
+        release_rs = {
+            "name": "Release only",
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["refs/heads/release"], "exclude": []}},
+            "bypass_actors": [{"actor_type": "OrganizationAdmin"}],
+            "rules": [{
+                "type": "required_status_checks",
+                "parameters": {
+                    "required_status_checks": [
+                        {"context": "risk-gate", "integration_id": 15368},
+                        {"context": "pr-template", "integration_id": 15368},
+                        {"context": "ai-review", "integration_id": 15368},
+                    ],
+                },
+            }],
+        }
+        result = audit(release_rs)
+        self.assertIsNotNone(result)
+        self.assertIn(
+            "governance checks published but not required: risk-gate, pr-template, ai-review",
+            result.issues,
+        )
+        self.assertIn("missing default-branch protection/ruleset", result.issues)
+
+    def test_default_branch_excluded_ruleset_does_not_cover_default_branch(self):
+        excluded_rs = {
+            "name": "All except default",
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~ALL"], "exclude": ["~DEFAULT_BRANCH"]}},
+            "bypass_actors": [{"actor_type": "OrganizationAdmin"}],
+            "rules": [{
+                "type": "required_status_checks",
+                "parameters": {
+                    "required_status_checks": [
+                        {"context": "risk-gate", "integration_id": 15368},
+                        {"context": "pr-template", "integration_id": 15368},
+                        {"context": "ai-review", "integration_id": 15368},
+                    ],
+                },
+            }],
+        }
+        result = audit(excluded_rs)
+        self.assertIsNotNone(result)
+        self.assertIn(
+            "governance checks published but not required: risk-gate, pr-template, ai-review",
+            result.issues,
+        )
+
+    def test_explicit_default_branch_condition_covers_governance(self):
+        main_rs = {
+            "name": "Default branch",
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+            "bypass_actors": [{"actor_type": "OrganizationAdmin"}],
+            "rules": [{
+                "type": "required_status_checks",
+                "parameters": {
+                    "required_status_checks": [
+                        {"context": "risk-gate", "integration_id": 15368},
+                        {"context": "pr-template", "integration_id": 15368},
+                        {"context": "ai-review", "integration_id": 15368},
+                    ],
+                },
+            }],
+        }
+        self.assertIsNone(audit(main_rs))
+
     def test_free_org_selected_var_not_visible_to_private_repo(self) -> None:
         org_vars = {
             "AI_GATEWAY_URL": OrgVariableMeta("AI_GATEWAY_URL", "selected", frozenset({"QuantInternalOps"})),
