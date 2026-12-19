@@ -69,25 +69,66 @@ def strip_inline_code_and_urls(line: str) -> str:
     return URL_RE.sub("", INLINE_CODE_RE.sub("", line))
 
 
+FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
+
+
+def _decode_c_quoted_path(quoted: str) -> str:
+    """Decode Git's C-quoted UTF-8 filename literal (without surrounding quotes)."""
+    out = bytearray()
+    idx = 0
+    escapes = {"n": 10, "r": 13, "t": 9, "\\": 92, '"': 34}
+    while idx < len(quoted):
+        ch = quoted[idx]
+        if ch == "\\" and idx + 1 < len(quoted):
+            nxt = quoted[idx + 1]
+            if nxt in escapes:
+                out.append(escapes[nxt])
+                idx += 2
+                continue
+            if idx + 3 < len(quoted) and all(c in "01234567" for c in quoted[idx + 1 : idx + 4]):
+                out.append(int(quoted[idx + 1 : idx + 4], 8))
+                idx += 4
+                continue
+        out.extend(ch.encode("utf-8"))
+        idx += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _parse_plus_header(raw: str) -> str | None:
+    """Extract repo-relative path from a unified diff '+++ ' header."""
+    rest = raw[4:].rstrip("\t")
+    if rest == "/dev/null":
+        return None
+    if rest.startswith('"') and rest.endswith('"') and len(rest) >= 2:
+        rest = _decode_c_quoted_path(rest[1:-1])
+    if rest.startswith("b/"):
+        return rest[2:]
+    return None
+
+
 def parse_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
     """Parse unified=0 git diff into (rel_path, line_no, added_line_text)."""
     added: list[tuple[str, int, str]] = []
     current_file: str | None = None
+    in_hunk = False
     line_no = 0
     for raw in diff_text.splitlines():
-        if raw.startswith("+++ b/"):
-            current_file = raw[6:]
-            continue
-        if raw.startswith("+++ /dev/null"):
+        if raw.startswith("diff --git "):
             current_file = None
+            in_hunk = False
+            continue
+        if raw.startswith("+++ "):
+            current_file = _parse_plus_header(raw)
+            in_hunk = False
             continue
         if raw.startswith("@@ "):
             m = re.search(r"\+(\d+)", raw)
             line_no = int(m.group(1)) if m else 0
+            in_hunk = current_file is not None
             continue
-        if current_file is None:
+        if not in_hunk or current_file is None:
             continue
-        if raw.startswith("+") and not raw.startswith("+++"):
+        if raw.startswith("+"):
             added.append((current_file, line_no, raw[1:]))
             line_no += 1
     return added
@@ -96,15 +137,25 @@ def parse_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
 def fenced_lines_in_text(text: str) -> set[int]:
     """Return 1-based line numbers that lie inside fenced code blocks."""
     inside: set[int] = set()
-    in_fence = False
+    fence_char: str | None = None
+    fence_len = 0
     for idx, line in enumerate(text.splitlines(), start=1):
         stripped = line.lstrip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            inside.add(idx)
+        if fence_char is None:
+            m = FENCE_OPEN_RE.match(stripped)
+            if m:
+                marker = m.group(1)
+                # Backtick info strings cannot contain backticks per CommonMark.
+                if marker[0] != "`" or "`" not in stripped[len(marker):]:
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    inside.add(idx)
             continue
-        if in_fence:
-            inside.add(idx)
+        inside.add(idx)
+        close_run = stripped.rstrip()
+        if len(close_run) >= fence_len and set(close_run) == {fence_char}:
+            fence_char = None
+            fence_len = 0
     return inside
 
 
@@ -184,6 +235,18 @@ def evaluate_line_counts(
     return violations
 
 
+def git_merge_base(repo: Path, base_ref: str, head_ref: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", base_ref, head_ref],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
+    return base_ref
+
+
 def git_show_text(repo: Path, ref: str, rel_path: str) -> str | None:
     proc = subprocess.run(
         ["git", "-C", str(repo), "show", f"{ref}:{rel_path}"],
@@ -206,8 +269,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args(argv)
 
+    merge_base = git_merge_base(args.repo, args.base_ref, args.head_ref)
     proc = subprocess.run(
-        ["git", "-C", str(args.repo), "diff", "--unified=0", "--no-color", f"{args.base_ref}...{args.head_ref}", "--", "*.md"],
+        [
+            "git", "-C", str(args.repo), "-c", "core.quotepath=false",
+            "diff", "--unified=0", "--no-color", f"{merge_base}..{args.head_ref}",
+        ],
         capture_output=True,
         text=True,
         check=False,
@@ -227,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         if head_txt is not None:
             fenced_by_file[rel] = fenced_lines_in_text(head_txt)
             head_counts[rel] = len(head_txt.splitlines())
-        base_txt = git_show_text(args.repo, args.base_ref, rel)
+        base_txt = git_show_text(args.repo, merge_base, rel)
         base_counts[rel] = None if base_txt is None else len(base_txt.splitlines())
 
     violations = evaluate_added_lines(
