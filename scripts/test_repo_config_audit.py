@@ -3,7 +3,56 @@ import unittest
 from scripts.repo_config_audit import OrgVariableMeta, evaluate_repo_config, is_var_visible
 
 
+def ruleset(*checks, enforcement="active"):
+    return {
+        "name": "Default",
+        "enforcement": enforcement,
+        "bypass_actors": [{"actor_type": "OrganizationAdmin"}],
+        "rules": [{
+            "type": "required_status_checks",
+            "parameters": {"required_status_checks": list(checks)},
+        }],
+    }
+
+
+def audit(*rulesets, enforced=True, workflow=True):
+    return evaluate_repo_config(
+        slug="example/project", visibility="public", archived=False, actions_enabled=True,
+        has_risk_gate_workflow=workflow, has_enforced_policy=enforced, uses_ai_gateway=False,
+        repo_vars=frozenset({"RISK_GATE_OWNER", "GOVERNANCE_REVIEWERS_JSON"}), org_vars={},
+        rulesets=list(rulesets), has_classic_branch_protection=False, pinned_shas=[], canonical_sha="",
+    )
+
+
 class RepoConfigAuditTests(unittest.TestCase):
+    def test_unpinned_includes_missing_null_and_nonpositive_ids(self):
+        result = audit(ruleset(
+            {"context": "test"}, {"context": "lint", "integration_id": None},
+            {"context": "build", "integration_id": 0}, {"context": "docs", "integration_id": -1},
+        ), enforced=False)
+        self.assertEqual(result.issues, (
+            "ruleset 'Default' has 4 required check(s) not pinned to an app (test, lint, build, docs)",
+        ))
+
+    def test_mixed_pins_and_missing_governance_across_active_rulesets(self):
+        result = audit(
+            ruleset({"context": "test", "integration_id": 15368}, {"context": "lint"}),
+            ruleset({"context": "risk-gate", "integration_id": 15368}),
+            ruleset({"context": "pr-template"}, enforcement="disabled"),
+        )
+        self.assertEqual(result.issues, (
+            "ruleset 'Default' has 1 required check(s) not pinned to an app (lint)",
+            "governance checks published but not required: pr-template, ai-review",
+        ))
+
+    def test_governance_finding_needs_both_policy_and_workflow(self):
+        ci = ruleset({"context": "test", "integration_id": 15368})
+        self.assertIsNone(audit(ci, enforced=False))
+        self.assertIsNone(audit(ci, workflow=False))
+        self.assertEqual(audit(ci).issues, (
+            "governance checks published but not required: risk-gate, pr-template, ai-review",
+        ))
+
     def test_free_org_selected_var_not_visible_to_private_repo(self) -> None:
         org_vars = {
             "AI_GATEWAY_URL": OrgVariableMeta("AI_GATEWAY_URL", "selected", frozenset({"QuantInternalOps"})),
@@ -91,13 +140,11 @@ class RepoConfigAuditTests(unittest.TestCase):
             repo_vars=frozenset(),
             org_vars=org_vars,
             rulesets=[
-                {
-                    "id": 1,
-                    "name": "Protect default branch",
-                    "enforcement": "active",
-                    "rules": [{"type": "required_status_checks"}],
-                    "bypass_actors": [{"actor_type": "OrganizationAdmin"}],
-                }
+                ruleset({"context": "risk-gate", "integration_id": 15368}),
+                ruleset(
+                    {"context": "pr-template", "integration_id": 15368},
+                    {"context": "ai-review", "integration_id": 15368},
+                ),
             ],
             has_classic_branch_protection=False,
             pinned_shas=["a" * 40],

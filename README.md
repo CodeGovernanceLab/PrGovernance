@@ -44,6 +44,21 @@ python3 PrGovernance/local/governance.py install --root <repository> \
   --source PrGovernance/local
 ```
 
+## Pin required checks
+
+Pin checks so only the intended app can satisfy each requirement. The Owner
+should first preview one repository with an authenticated `gh` session.
+
+```sh
+python3 scripts/pin_ruleset_checks.py --repo '<owner>/<repo>'
+```
+
+The script checks the head of the latest PR merged into the default branch for
+evidence of the publishing app (GitHub Actions, `15368`, by default). Use
+`--require <context>` to add a missing check. Review the changes and skips, then
+repeat with `--apply` on that repository. Confirm a PR can still merge before
+applying changes elsewhere.
+
 ## Boundaries
 
 The action never checks out pull request code, pushes commits, modifies labels,
