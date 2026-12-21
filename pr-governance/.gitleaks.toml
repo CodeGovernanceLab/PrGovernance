@@ -112,6 +112,22 @@ regexes = [
 ]
 
 [[rules.allowlists]]
+description = "Allow exact published constants used by outbound deny rules and their tests, never an operated host"
+regexTarget = "secret"
+regexes = [
+  '''^168\.63\.129\.16$''', # Azure platform endpoint
+  '''^192\.88\.99\.[01]$''', # deprecated 6to4 relay block (RFC 7526)
+  '''^192\.0\.0\.9$''', # IETF protocol assignment (RFC 7723)
+  '''^100\.64\.0\.1$''', # shared address space (RFC 6598)
+  '''^93\.184\.216\.34$''', # former example.com address, public sample in tests
+  '''^192\.0\.0\.0$''', # IETF protocol assignments block (RFC 6890)
+  '''^169\.254\.169\.254$''', # link-local cloud metadata endpoint
+  '''^198\.18\.0\.1$''', # benchmarking range (RFC 2544)
+  '''^224\.0\.0\.1$''', # multicast all-hosts
+  '''^240\.0\.0\.1$''', # reserved range (RFC 1112)
+]
+
+[[rules.allowlists]]
 description = "Allow dotted-quad version numbers and release identifiers without exempting the whole line"
 regexTarget = "match"
 regexes = [
