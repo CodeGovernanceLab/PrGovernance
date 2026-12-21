@@ -82,3 +82,14 @@ test('findOpenPolicyPr skips repositories with an existing open policy-tier PR',
   assert.equal(findOpenPolicyPr([{ number: 28, head: { ref: 'chore/pin-prgovernance-ba2d1010' } }]), null);
   assert.equal(findOpenPolicyPr([]), null);
 });
+
+test('a sync never switches an approval rule off and keeps an explicit review mode', async () => {
+  const { applyTier, sameTier } = await load();
+  const relaxed = { blocking_severity: 'P1', block_unresolved_threads: false,
+    require_clearing_label_on_r2: false, require_owner_approval_on_r2: false };
+  const policy = { ...relaxed, require_clearing_label_on_r2: true, require_owner_approval_on_r2: true, ai_review: 'required' };
+  assert.deepEqual(applyTier(policy, relaxed), policy);
+  assert.equal(sameTier(policy, relaxed), true);
+  assert.equal(applyTier({ ...relaxed }, { ...relaxed, require_owner_approval_on_r2: true }).require_owner_approval_on_r2, true);
+  assert.equal(applyTier({ ...relaxed }, { ...relaxed, ai_review: 'block-severe' }).ai_review, 'block-severe');
+});

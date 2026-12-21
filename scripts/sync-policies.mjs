@@ -17,10 +17,13 @@ const POLICY = '.github/governance/policy.json';
 const RISK_GATE_WORKFLOW = '.github/workflows/risk-gate.yml';
 const BRANCH = 'chore/policy-tier';
 const GOVERNANCE_REPO = 'CodeGovernanceLab/PrGovernance';
-export const MIN_POLICY_PIN_SHA = 'b540fc2eed7fa0a80c1a70b419581df2a49b0eec';
+// First gate that accepts every tier value, including ai_review "block-severe" (#130).
+export const MIN_POLICY_PIN_SHA = '31c063808ec98b94d39026bca01ffe244937646a';
 
 // The fields this script owns. Anything else in a policy file is left alone.
-export const FIELDS = ['blocking_severity', 'block_unresolved_threads', 'require_clearing_label_on_r2', 'require_owner_approval_on_r2'];
+export const FIELDS = ['blocking_severity', 'block_unresolved_threads', 'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'ai_review'];
+// A sync may switch these approval rules on, never off. Loosening one is a separate reviewed change.
+const APPROVAL_FIELDS = new Set(['require_clearing_label_on_r2', 'require_owner_approval_on_r2']);
 
 export function extractRiskGatePin(workflowContent) {
   const match = String(workflowContent || '').match(new RegExp(`${GOVERNANCE_REPO}[^@\\s]*@([^\\s'"]+)`));
@@ -37,17 +40,24 @@ export function findOpenPolicyPr(openPulls, branch = BRANCH) {
   return (Array.isArray(openPulls) ? openPulls : []).find(pr => pr?.head?.ref === branch) || null;
 }
 
+function tierValue(policy, tier, field) {
+  if (APPROVAL_FIELDS.has(field) && policy[field] === true) return true;
+  if (field === 'ai_review' && tier[field] === undefined) return policy[field];
+  return tier[field];
+}
+
 export function applyTier(policy, tier) {
   const next = { ...policy };
   for (const field of FIELDS) {
-    if (tier[field] === undefined) delete next[field];
-    else next[field] = tier[field];
+    const value = tierValue(policy, tier, field);
+    if (value === undefined) delete next[field];
+    else next[field] = value;
   }
   return next;
 }
 
 export function sameTier(policy, tier) {
-  return FIELDS.every(field => policy[field] === tier[field]);
+  return FIELDS.every(field => policy[field] === tierValue(policy, tier, field));
 }
 
 const gh = (...argv) => execFileSync('gh', argv, { encoding: 'utf8' });

@@ -1,5 +1,12 @@
 {
   "tiers": {
+    "governance": {
+      "blocking_severity": "P1",
+      "block_unresolved_threads": true,
+      "require_clearing_label_on_r2": true,
+      "require_owner_approval_on_r2": true,
+      "ai_review": "block-severe"
+    },
     "strict": {
       "blocking_severity": "P2",
       "block_unresolved_threads": true,
@@ -20,11 +27,11 @@
     }
   },
   "repositories": {
-    "CodeGovernanceLab/AgentOps": "strict",
-    "CodeGovernanceLab/AgentOpsBroker": "strict",
-    "CodeGovernanceLab/AiTaskService": "standard",
-    "CodeGovernanceLab/CloudDeployKit": "strict",
-    "CodeGovernanceLab/PrGovernance": "strict",
+    "CodeGovernanceLab/AgentOps": "governance",
+    "CodeGovernanceLab/AgentOpsBroker": "governance",
+    "CodeGovernanceLab/AiTaskService": "governance",
+    "CodeGovernanceLab/CloudDeployKit": "governance",
+    "CodeGovernanceLab/PrGovernance": "governance",
     "GdeiAssistant/.github": "standard",
     "GdeiAssistant/GdeiAssistant": "standard",
     "GdeiAssistant/GdeiAssistant-Android": "standard",
