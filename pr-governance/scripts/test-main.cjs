@@ -30,14 +30,18 @@ const context = { repo: { owner: 'example-org', repo: 'example-repo' }, payload:
 async function load(policy, environment) {
   const saved = { ...process.env };
   // Start from a clean reviewer configuration so the host environment cannot satisfy a test.
-  for (const key of ['GOVERNANCE_REVIEWERS_JSON', 'GOVERNANCE_DISPATCH_MENTIONS_JSON', 'GOVERNANCE_REVIEWER_APP_ID',
-    'GOVERNANCE_REVIEWER_USER_ID', 'GOVERNANCE_REVIEWER_LOGIN', 'GOVERNANCE_REVIEWER_PROVIDER']) delete process.env[key];
+  for (const key of ['GOVERNANCE_OWNER_ID', 'GOVERNANCE_OWNER_LOGIN', 'GOVERNANCE_COORDINATOR_ID',
+    'GOVERNANCE_COORDINATOR_LOGIN', 'GOVERNANCE_REVIEWERS_JSON', 'GOVERNANCE_DISPATCH_MENTIONS_JSON',
+    'GOVERNANCE_REVIEWER_APP_ID', 'GOVERNANCE_REVIEWER_USER_ID', 'GOVERNANCE_REVIEWER_LOGIN',
+    'GOVERNANCE_REVIEWER_PROVIDER']) delete process.env[key];
   Object.assign(process.env, environment);
   try {
     return await main.loadPolicy(githubFor(policy), context, 'main');
   } finally {
     delete process.env.GOVERNANCE_OWNER_ID;
     delete process.env.GOVERNANCE_OWNER_LOGIN;
+    delete process.env.GOVERNANCE_COORDINATOR_ID;
+    delete process.env.GOVERNANCE_COORDINATOR_LOGIN;
     delete process.env.GOVERNANCE_REVIEWER_APP_ID;
     delete process.env.GOVERNANCE_REVIEWER_USER_ID;
     delete process.env.GOVERNANCE_REVIEWER_LOGIN;
@@ -153,6 +157,16 @@ test('an incomplete owner configuration fails closed', async () => {
   await assert.rejects(load(POLICY, { GOVERNANCE_OWNER_ID: '42' }), /owner configuration/);
   await assert.rejects(load(POLICY,
     { GOVERNANCE_OWNER_ID: '0', GOVERNANCE_OWNER_LOGIN: 'owner' }), /owner configuration/);
+});
+
+test('coordinator configuration is loaded from environment and rejects partial config', async () => {
+  const { policy } = await load(POLICY, {
+    ...OWNER_ENV, GOVERNANCE_COORDINATOR_ID: '9001', GOVERNANCE_COORDINATOR_LOGIN: 'coordinator[bot]',
+  });
+  assert.deepEqual(policy.coordinator, { user_id: 9001, login: 'coordinator[bot]' });
+  await assert.rejects(load(POLICY, { ...OWNER_ENV, GOVERNANCE_COORDINATOR_ID: '9001' }), /coordinator configuration/);
+  await assert.rejects(load(POLICY, { ...OWNER_ENV, GOVERNANCE_COORDINATOR_ID: '0',
+    GOVERNANCE_COORDINATOR_LOGIN: 'coordinator[bot]' }), /coordinator configuration/);
 });
 
 async function withEnvironment(environment, action) {

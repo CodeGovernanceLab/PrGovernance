@@ -19,6 +19,17 @@ function configuredOwner() {
   return { user_id: id, login };
 }
 
+function configuredCoordinator() {
+  const raw = process.env.GOVERNANCE_COORDINATOR_ID;
+  const login = process.env.GOVERNANCE_COORDINATOR_LOGIN;
+  if (!raw && !login) return null;
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id) || id < 1 || typeof login !== 'string' || !login) {
+    throw new Error('Incomplete coordinator configuration');
+  }
+  return { user_id: id, login };
+}
+
 // The reviewer is resolved by the gate's shared reviewer chain: an explicit
 // GOVERNANCE_REVIEWERS_JSON first, then the legacy GOVERNANCE_REVIEWER_*
 // variables, then the repository policy itself. OpenCode is the default
@@ -50,6 +61,8 @@ async function loadPolicy(github, context, branch) {
   }
   const owner = configuredOwner();
   if (owner) policy.owner = owner;
+  const coordinator = configuredCoordinator();
+  if (coordinator) policy.coordinator = coordinator;
   // Protected configuration overrides the committed policy, but a repository
   // that keeps accounts in policy.json keeps working too. The shared resolver
   // fails closed with every accepted input named when none is configured.
