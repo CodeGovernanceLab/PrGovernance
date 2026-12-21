@@ -2,6 +2,8 @@
 
 const carryForward = require('./carry_forward.cjs');
 const { matchesPath, isValidPathRule, completeTemplate } = require('./path_rules.cjs');
+const { isWorkflowPath, completePatch, actionRepinTargets, isDependencyManifestFile,
+  isRoutineUpdateFile } = require('./dependabot_files.cjs');
 // pr-governance/v3 evaluator. Pure functions only: no I/O, no timers and no Node built-ins.
 
 const SCHEMA = 'pr-governance/v3';
@@ -342,8 +344,6 @@ function pathTier(path, policy) {
   return policy.r0_paths.some(rule => matchesPath(path, rule)) && /\.(?:md|txt)$/.test(lowered) ? 'R0' : 'R1';
 }
 
-const isWorkflowPath = path => path.startsWith('.github/workflows/');
-
 // A workflow is unprivileged when it can reach no credential and no write scope:
 // explicit top-level permissions with no write, no secrets context except
 // secrets.GITHUB_TOKEN, no environment, no OIDC, no privileged triggers, no
@@ -378,37 +378,9 @@ function isCoreOwnerPath(path) {
     || SECRET_MATERIAL.test(lowered);
 }
 
-// A Dependabot repin keeps the action and changes only its ref. Swapping in a
-// different action is a different change and takes the normal tier.
-function actionRepinTargets(file) {
-  if (typeof file.patch !== 'string' || !file.patch) return null;
-  const changed = file.patch.split('\n')
-    .filter(line => /^[+-]/.test(line) && !/^(?:\+\+\+|---)/.test(line))
-    .map(line => ({ sign: line[0], text: line.slice(1) }));
-  const pinned = changed.filter(entry => /^\s*-?\s*uses\s*:/.test(entry.text));
-  if (!pinned.length || pinned.length !== changed.length) return null;
-  const targets = sign => pinned.filter(entry => entry.sign === sign)
-    .map(entry => /^\s*-?\s*uses\s*:\s*["']?([^@"'\s]+)@/.exec(entry.text)?.[1] ?? null);
-  const removed = targets('-');
-  const added = targets('+');
-  if (!(removed.length > 0 && removed.length === added.length
-    && removed.every((target, index) => target !== null && target === added[index]))) return null;
-  return removed;
-}
-
 // The gate itself is bumped through the same Dependabot flow it enforces, so a
 // repin of this action cannot depend on a label the gated version would deny.
 const GOVERNANCE_ACTION = /^(?:CodeGovernanceLab|Pigbibi)\/PrGovernance(?:\/|$)/i;
-
-// The files endpoint may omit large text patches. Collection can recover them
-// from an immutable compare diff; classification still requires exact counts.
-function completePatch(file) {
-  const patch = typeof file.patch === 'string' ? file.patch : '';
-  const lines = patch.split('\n');
-  return lines.filter(line => line.startsWith('+')).length === file.additions
-    && lines.filter(line => line.startsWith('-')).length === file.deletions
-    && Boolean(patch || (file.additions === 0 && file.deletions === 0 && file.status === 'renamed'));
-}
 
 function classify(files, expected, policy, options = {}) {
   assert(Array.isArray(files) && files.length > 0 && files.length === expected && files.length < 3000,
@@ -854,15 +826,6 @@ function dependabotUpdateType(commits) {
   return 'patch';
 }
 
-// Dependency manifests and lockfiles that Dependabot updates without executable code.
-const DEPENDABOT_MANIFEST_FILE_RE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:[-_.A-Za-z0-9]+)?\.txt|setup\.cfg|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|Podfile(?:\.lock)?|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|gradle\.lockfile|libs\.versions\.toml|pom\.xml|composer\.json|composer\.lock|pubspec\.yaml|pubspec\.lock|mix\.exs|mix\.lock|Directory\.Packages\.props|packages\.lock\.json|\.terraform\.lock\.hcl)$/i;
-
-function isDependencyManifestFile(filePath) {
-  const clean = String(filePath || '').trim().replace(/^\.\//, '');
-  if (!clean) return false;
-  return DEPENDABOT_MANIFEST_FILE_RE.test(clean);
-}
-
 function isMergeCommit(commit) {
   return Array.isArray(commit?.parents) && commit.parents.length > 1;
 }
@@ -927,12 +890,7 @@ function dependabotEvidence(snapshot, policy) {
   const files = Array.isArray(snapshot.files) ? snapshot.files : [];
   const filesComplete = files.length > 0
     && (snapshot.pr.changed_files == null || files.length === snapshot.pr.changed_files);
-  const manifestsOnly = filesComplete && files.every(file => {
-    if (!file || typeof file.filename !== 'string' || !file.filename) return false;
-    if (!isDependencyManifestFile(file.filename)) return false;
-    if (file.previous_filename && !isDependencyManifestFile(file.previous_filename)) return false;
-    return true;
-  });
+  const routineOnly = filesComplete && files.every(isRoutineUpdateFile);
   const verified = commits.every(isVerifiedDependabotCommit);
   const hasDependabotCommit = commits.some(isVerifiedDependabotCommit);
   const baseSha = snapshot.pr.base?.sha;
@@ -949,8 +907,8 @@ function dependabotEvidence(snapshot, policy) {
       )
       : isVerifiedDependabotCommit(commit)
   ));
-  const manifestTemplateExempt = verifiedOrBaseMerge && manifestsOnly;
-  const policyTemplateExempt = verified && verifiedOrBaseMerge && manifestsOnly && policy.dependabot_template_exemption === true;
+  const manifestTemplateExempt = verifiedOrBaseMerge && routineOnly;
+  const policyTemplateExempt = verified && verifiedOrBaseMerge && routineOnly && policy.dependabot_template_exemption === true;
   if (!verified) {
     return { ...result, action_files: actionFiles, managed_files: managedFiles,
       template_exempt: false, manifest_template_exempt: manifestTemplateExempt };
