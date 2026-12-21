@@ -42,6 +42,9 @@ export function findOpenPolicyPr(openPulls, branch = BRANCH) {
 
 function tierValue(policy, tier, field) {
   if (APPROVAL_FIELDS.has(field) && policy[field] === true) return true;
+  // The gate rejects an Owner requirement without a clearing requirement, and an
+  // omitted clearing field means true.
+  if (field === 'require_clearing_label_on_r2' && policy.require_owner_approval_on_r2 === true) return true;
   if (field === 'ai_review' && tier[field] === undefined) return policy[field];
   return tier[field];
 }

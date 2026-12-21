@@ -90,6 +90,13 @@ test('a sync never switches an approval rule off and keeps an explicit review mo
   const policy = { ...relaxed, require_clearing_label_on_r2: true, require_owner_approval_on_r2: true, ai_review: 'required' };
   assert.deepEqual(applyTier(policy, relaxed), policy);
   assert.equal(sameTier(policy, relaxed), true);
+  const { require_clearing_label_on_r2: _omitted, ...implicit } = policy;
+  const synced = applyTier(implicit, relaxed);
+  assert.equal(synced.require_clearing_label_on_r2, true);
+  const gate = require('../pr-governance/scripts/gate.cjs');
+  const { fixture } = require('../pr-governance/scripts/fixtures.cjs');
+  const base = fixture().policy;
+  gate.validatePolicy({ ...base, ...synced, ai_review: 'block-severe' });
   assert.equal(applyTier({ ...relaxed }, { ...relaxed, require_owner_approval_on_r2: true }).require_owner_approval_on_r2, true);
   assert.equal(applyTier({ ...relaxed }, { ...relaxed, ai_review: 'block-severe' }).ai_review, 'block-severe');
 });
