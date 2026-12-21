@@ -369,3 +369,24 @@ test('a carry record never applies to agent-approved', () => {
   f.snapshot.carriedOwnerApproval = { event_id: record.id, approved_sha: '1'.repeat(40) };
   assert.equal(evaluate(f).labels.applied, null);
 });
+
+test('when policy.coordinator is configured, only that coordinator may grant agent-approved', () => {
+  const coord = { user_id: 4242, login: 'coordinator[bot]' };
+  const forged = highRisk();
+  forged.policy.coordinator = coord;
+  const forgedRecord = labelEvent(forged, { name: 'agent-approved', actor: { id: 5, login: 'author' } });
+  clearRecord(forged, forgedRecord);
+  const forgedRes = evaluate(forged);
+  assert.equal(forgedRes.allowed, false);
+  assert.equal(forgedRes.labels.applied, null);
+  assert.equal(forgedRes.reason, 'clearing_label_required');
+
+  const valid = highRisk();
+  valid.policy.coordinator = coord;
+  const validRecord = labelEvent(valid, { name: 'agent-approved', actor: { id: 4242, login: 'coordinator[bot]' } });
+  clearRecord(valid, validRecord);
+  const validRes = evaluate(valid);
+  assert.equal(validRes.allowed, true);
+  assert.equal(validRes.labels.applied, 'agent');
+  assert.equal(validRes.labels.records['agent-approved'].actor_id, 4242);
+});

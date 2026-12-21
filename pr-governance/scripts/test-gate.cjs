@@ -59,13 +59,14 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
   const declared = Object.keys(schema.properties).sort();
   const validated = ['version', 'mode', 'r0_paths', 'r2_paths',
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
-  assert.deepEqual(declared, [...validated, 'ai_review', 'autoland', 'owner', 'reviewer', 'reviewers', 'review_routing',
+  assert.deepEqual(declared, [...validated, 'ai_review', 'autoland', 'owner', 'coordinator', 'reviewer', 'reviewers', 'review_routing',
     'max_r1_diff_lines', 'blocking_severity', 'blocking_severity_by_tier', 'block_unresolved_threads',
     'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
   assert.deepEqual(schema.properties.reviewer.required.sort(), ['app_id', 'login', 'provider', 'user_id']);
-  assert.deepEqual(schema.properties.owner.required.sort(), ['login', 'user_id']);
+  assert.equal(schema.properties.owner.required.sort().join(','), 'login,user_id');
+  assert.equal(schema.properties.coordinator.required.sort().join(','), 'login,user_id');
 });
 
 for (const [name, mutate] of [
@@ -1463,6 +1464,6 @@ test('advisory counts markdown findings when the marker only flags them', () => 
   assert.equal(evaluate(clean).review.description, '0 findings (advisory)');
 });
 
-// Run the carry-forward suite with the gate tests; CI lists test files explicitly
-// in a workflow the coordinator cannot edit, so the suite is registered here.
+// Run auxiliary suites registered here alongside test-gate.cjs.
 require('./test-carry-forward.cjs');
+require('./test-hardening.cjs');

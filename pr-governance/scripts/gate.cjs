@@ -1,13 +1,14 @@
 'use strict';
 
 const carryForward = require('./carry_forward.cjs');
+const { matchesPath, isValidPathRule, completeTemplate } = require('./path_rules.cjs');
 // pr-governance/v3 evaluator. Pure functions only: no I/O, no timers and no Node built-ins.
 
 const SCHEMA = 'pr-governance/v3';
 const MODES = ['enforce', 'local', 'report-only'];
 const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
-const POLICY_OPTIONAL_FIELDS = ['ai_review', 'autoland', 'owner', 'reviewer', 'reviewers', 'review_routing',
+const POLICY_OPTIONAL_FIELDS = ['ai_review', 'autoland', 'owner', 'coordinator', 'reviewer', 'reviewers', 'review_routing',
   'max_r1_diff_lines', 'blocking_severity', 'blocking_severity_by_tier', 'block_unresolved_threads',
   'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'];
 // A policy file may leave the reviewer identity to protected configuration, so
@@ -132,7 +133,6 @@ function canonical(value) {
 
 const digest = value => sha256Hex(canonical(value));
 const isSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-const matchesPath = (path, rule) => rule.endsWith('/') ? path.startsWith(rule) : path === rule;
 const normalizeLogin = login => String(login || '').replace(/\[bot\]$/i, '').toLowerCase();
 
 // ----------------------------------------------------------------- policy ---
@@ -252,22 +252,23 @@ function validatePolicy(policy) {
     assert(isPositiveId(policy.owner.user_id), 'Invalid owner user id');
     assert(typeof policy.owner.login === 'string' && policy.owner.login.length > 0, 'Invalid owner login');
   }
+  if (policy.coordinator !== undefined) {
+    sameKeys(policy.coordinator, OWNER_FIELDS, 'coordinator');
+    assert(isPositiveId(policy.coordinator.user_id), 'Invalid coordinator user id');
+    assert(typeof policy.coordinator.login === 'string' && policy.coordinator.login.length > 0, 'Invalid coordinator login');
+  }
   for (const field of ['r0_paths', 'r2_paths', 'owner_approval_paths']) {
     if (field === 'owner_approval_paths' && policy[field] === undefined) continue;
     const rules = policy[field];
     assert(Array.isArray(rules), `Invalid ${field}`);
     assert(new Set(rules).size === rules.length, `Duplicate rule in ${field}`);
-    for (const rule of rules) {
-      assert(typeof rule === 'string' && rule.length > 0 && !rule.startsWith('/') && !rule.includes('\\')
-        && !rule.replace(/\/$/, '').split('/').some(part => part === '..' || part === '.' || part === ''),
-      `Invalid ${field} rule: ${String(rule)}`);
-    }
+    for (const rule of rules) assert(isValidPathRule(rule), `Invalid ${field} rule: ${String(rule)}`);
   }
   assert(typeof policy.dependabot_template_exemption === 'boolean', 'Invalid dependabot_template_exemption');
   assert(typeof policy.max_evidence_age_hours === 'number' && policy.max_evidence_age_hours >= 1
     && policy.max_evidence_age_hours <= 720, 'Invalid max_evidence_age_hours');
   if (policy.ai_review !== undefined) {
-    assert(['advisory', 'required'].includes(policy.ai_review), 'Invalid ai_review');
+    assert(['advisory', 'block-severe', 'required'].includes(policy.ai_review), 'Invalid ai_review');
   }
   if (policy.blocking_severity !== undefined) {
     assert(BLOCKING_LEVELS.includes(policy.blocking_severity), 'Invalid blocking_severity');
@@ -672,7 +673,9 @@ function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy,
   const limit = policy.max_evidence_age_hours * 3600;
   if (!Number.isFinite(stamp)) return { ...bound, state: 'failure', reason: 'review_malformed' };
   if (now - Math.floor(stamp / 1000) > limit) return { ...bound, state: 'failure', reason: 'review_expired' };
-  if (policy.ai_review !== 'required') {
+  const aiMode = policy.ai_review || 'advisory';
+  const advisoryOnly = aiMode === 'advisory';
+  if (advisoryOnly) {
     const marker = found[0].name === 'codex-review-state:v1' ? parsed.code_review : parsed.review;
     const listed = Array.isArray(marker.findings) ? marker.findings.length : 0;
     bound.count = !evidence.unresolved ? 0 : Number.isSafeInteger(marker.unresolved_findings)
@@ -681,10 +684,10 @@ function evaluateReviewerComment(comment, stamp, chain, empty, snapshot, policy,
   if (evidence.unresolved === true) {
     // Both the marker and the prose can carry a level, and a marker that names a
     // mild maximum while the body reports a severe finding must stay blocking.
-    const severity = [evidence.severity, severityFromBody(comment.body, policy.ai_review !== 'required')]
+    const severity = [evidence.severity, severityFromBody(comment.body, advisoryOnly)]
       .filter(Number.isInteger)
       .reduce((worst, level) => (worst === null || level < worst ? level : worst), null);
-    if (policy.ai_review !== 'required') {
+    if (advisoryOnly) {
       return { ...bound, state: 'success', reason: 'review_advisory', severity };
     }
     // The owner can only accept findings they could have seen: the label must
@@ -732,7 +735,7 @@ function reviewerEvidence(snapshot, policy, now) {
   // targeted this head yet, fall back to the newest overall verdict (stale).
   const onHead = latestByReviewer.filter(item => item.commit_sha === snapshot.pr.head.sha || item.reason === 'review_malformed');
   if (!onHead.length) return latestByReviewer[0];
-  if (policy.ai_review !== 'required') {
+  if ((policy.ai_review || 'advisory') === 'advisory') {
     const usable = onHead.filter(item => item.state === 'success');
     if (usable.length) {
       const worst = usable.filter(item => item.unresolved)
@@ -966,6 +969,7 @@ function labelEvidence(snapshot, policy) {
       .sort((left, right) => right.id - left.id)[0];
     if (!latest || latest.event !== 'labeled' || !present.has(name)) continue;
     if (name === 'owner-approved' && latest.actor?.id !== policy.owner?.user_id) continue;
+    if (name === 'agent-approved' && policy.coordinator && latest.actor?.id !== policy.coordinator.user_id) continue;
     if (!Number.isSafeInteger(latest.id) || latest.id < 1 || !Number.isSafeInteger(latest.actor?.id)) continue;
     const expected = `${name} for PR ${snapshot.pr.number} at event ${latest.id} on this head`;
     const bound = (snapshot.statuses || []).some(status => status.context === 'clearing-label'
@@ -1014,14 +1018,18 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
   const template = templateVerdict(snapshot, policy, dependabot);
   const labels = labelEvidence(snapshot, policy);
   const threads = unresolvedReviewerThreads(snapshot, policy);
-  const required = policy.ai_review === 'required';
+  const aiMode = policy.ai_review || 'advisory';
+  const required = aiMode === 'required';
+  const blockSevere = aiMode === 'block-severe';
   const ownerEventId = labels.applied === 'owner' ? labels.records['owner-approved']?.event_id : null;
   const ownerEvent = ownerEventId && snapshot.timeline.find(event => event.id === ownerEventId);
   const reviewPolicy = { ...policy, blocking_severity: effectiveBlockingSeverity(policy, risk.tier),
     owner_accepted_at: ownerEvent ? Date.parse(ownerEvent.created_at) : null };
   let review = reviewerEvidence(snapshot, reviewPolicy, now);
   // Keep missing evidence visible to nudge. Only the merge verdict passes it.
-  if (!required && review.state !== 'success') {
+  if (aiMode === 'advisory' && review.state !== 'success') {
+    review = { ...review, state: 'success', reason: 'review_no_receipt' };
+  } else if (blockSevere && review.state !== 'success' && review.reason !== 'review_findings') {
     review = { ...review, state: 'success', reason: 'review_no_receipt' };
   }
   if (required && dependabot.detected
@@ -1067,11 +1075,13 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
       : (GATE_TEXT[reason] || REVIEW_TEXT[reason] || reason);
   const level = review.severity == null ? 'unknown' : `P${review.severity}`;
   const description = required ? REVIEW_TEXT[review.reason]
-    : review.reason === 'review_no_receipt' ? 'no receipt (advisory)'
-      : review.count ? `${review.count} finding(s), highest ${level} (advisory)` : '0 findings (advisory)';
-  const advisory = !required ? description : review.reason === 'review_advisory'
+    : blockSevere
+      ? (review.reason === 'review_no_receipt' ? 'no receipt (block-severe)' : REVIEW_TEXT[review.reason])
+      : review.reason === 'review_no_receipt' ? 'no receipt (advisory)'
+        : review.count ? `${review.count} finding(s), highest ${level} (advisory)` : '0 findings (advisory)';
+  const advisory = aiMode === 'advisory' ? description : review.reason === 'review_advisory'
     ? `advisory findings (${level})`
-    : null;
+    : (blockSevere && review.reason === 'review_no_receipt' ? 'no receipt (block-severe)' : null);
   const verified = [cleared, advisory].filter(Boolean).join('; ') || 'review verified';
   const gateDescription = gateState === 'success'
     ? `${risk.tier}: ${verified}`
@@ -1083,7 +1093,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
     mode: policy.mode,
     review: { format: review.format, comment_id: review.comment_id, commit_sha: review.commit_sha,
       coverage: review.coverage, unresolved: review.unresolved, severity: review.severity,
-      ...(required ? {} : { count: review.count ?? null }),
+      ...(aiMode === 'advisory' ? { count: review.count ?? null } : {}),
       state: review.state, reason: review.reason },
     threads: (snapshot.threads || []).map(stableThread),
     labels: { applied: labels.applied, records: labels.records },
@@ -1170,25 +1180,7 @@ function isBaseDriftRelevant({ baseCompare, prFiles, policy } = {}) {
   return false;
 }
 
-// ---------------------------------------------------------------- template ---
-
-function completeTemplate(body) {
-  // Whitespace prevents joining delimiters; an unterminated comment hides the rest.
-  const text = (body || '').replace(/<!--[\s\S]*?(?:-->|$)/g, ' ');
-  const sections = [...text.matchAll(/^#{1,6}\s+(.+)\r?\n([\s\S]*?)(?=^#{1,6}\s|$(?![\s\S]))/gm)];
-  const used = new Set();
-  const present = pattern => {
-    const index = sections.findIndex(([, heading, content], position) => !used.has(position) && pattern.test(heading)
-      && content.replace(/```[\s\S]*?```/g, '').replace(/[-*]\s*\[[ x]\]/g, '').trim().length > 3
-      && !/^\s*(?:TODO|TBD|N\/A|placeholder|\.\.\.|…|Describe the change.*|Which AI tool.*|List the checks.*)\s*$/i.test(content));
-    if (index < 0) return false;
-    used.add(index);
-    return true;
-  };
-  return present(/\bAI\b|模型|人工智能/i)
-    && present(/what changed|summary|problem|changes|变更|改动|做了什么/i)
-    && present(/how verified|verif|validat|test(?:ing| plan)?|验证|测试/i);
-}
+// ---------------------------------------------------------------- exports ---
 
 module.exports = {
   effectiveBlockingSeverity,

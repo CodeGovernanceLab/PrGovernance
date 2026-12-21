@@ -26,8 +26,8 @@
       ]
     },
     "ai_review": {
-      "description": "Report AI feedback only, or require review under the configured severity and thread rules.",
-      "enum": ["advisory", "required"],
+      "description": "advisory reports AI feedback without blocking; block-severe passes when no receipt is available but blocks on severe unresolved findings in a valid receipt; required enforces receipts, severity thresholds, and unresolved threads.",
+      "enum": ["advisory", "block-severe", "required"],
       "default": "advisory"
     },
     "reviewer": {
@@ -140,23 +140,42 @@
         }
       }
     },
+    "coordinator": {
+      "description": "Optional. When configured (prefer RISK_GATE_COORDINATOR_ID and RISK_GATE_COORDINATOR variables), the only actor whose label event can claim agent-approved.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "user_id",
+        "login"
+      ],
+      "properties": {
+        "user_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "login": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "r0_paths": {
-      "description": "Prose paths that may be classified R0 when the change has no sensitive keyword. Trailing slash matches a prefix.",
+      "description": "Prose paths that may be classified R0 when the change has no sensitive keyword. Trailing slash matches a prefix; `*` and `**` globs are supported.",
       "type": "array",
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^[^/\\\\][^\\\\]*$",
+        "pattern": "^[^/\\\\?\\[\\]][^\\\\?\\[\\]]*$",
         "minLength": 1
       }
     },
     "r2_paths": {
-      "description": "Repository-specific high-risk paths; added to the canonical heuristics.",
+      "description": "Repository-specific high-risk paths; added to the canonical heuristics. Trailing slash matches a prefix; `*` and `**` globs are supported.",
       "type": "array",
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^[^/\\\\][^\\\\]*$",
+        "pattern": "^[^/\\\\?\\[\\]][^\\\\?\\[\\]]*$",
         "minLength": 1
       }
     },
@@ -233,12 +252,12 @@
       "description": "When true (strict repositories), R2 changes require owner-approved specifically and reject agent-approved alone. Defaults to false."
     },
     "owner_approval_paths": {
-      "description": "Optional narrow redline paths (prefix with trailing slash or exact file). When set alongside require_owner_approval_on_r2: true, only changes hitting these paths (plus core workflow/governance/secret/test-skip redlines) require owner-approved; other R2 changes may be cleared by agent-approved.",
+      "description": "Optional narrow redline paths (prefix with trailing slash, exact file, or `*`/`**` glob). When set alongside require_owner_approval_on_r2: true, only changes hitting these paths (plus core workflow/governance/secret/test-skip redlines) require owner-approved; other R2 changes may be cleared by agent-approved.",
       "type": "array",
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^[^/\\\\][^\\\\]*$",
+        "pattern": "^[^/\\\\?\\[\\]][^\\\\?\\[\\]]*$",
         "minLength": 1
       }
     },

@@ -16,12 +16,12 @@ A pull request may merge when all of these hold:
   dependency manifests or lockfiles (including when updated via verified
   `web-flow` base-branch merge commits) are exempt from the template body
   requirement.
-- `ai-review` reports feedback from configured reviewers. The default
-  `ai_review` policy is `advisory`: the status succeeds even with findings or a
-  missing receipt, and never blocks merges. Set `"ai_review": "required"` to
-  enforce current-head receipts, severity thresholds, and unresolved reviewer
-  threads (v3.6.0 behavior). Supported markers include `ai-review-receipt:v1`,
-  `codex-review-receipt:v1` and `codex-review-state:v1`.
+- `ai-review` reports feedback from configured reviewers. Default `ai_review` is
+  `advisory` (never blocks). Set `"ai_review": "block-severe"` to pass when no
+  receipt exists while blocking on severe unresolved findings, or `"required"`
+  to enforce receipts, severity thresholds, and unresolved threads. Supported
+  markers: `ai-review-receipt:v1`, `codex-review-receipt:v1`,
+  `codex-review-state:v1`.
 - `risk-gate` checks template completion, relevant base freshness, path risk,
   and head-bound clearing labels (`owner-approved` or `agent-approved`) per
   policy.
@@ -101,9 +101,9 @@ a head-bound clearing label (`owner-approved` or `agent-approved`) unless
   difference, such as a conflict-resolution edit, whitespace or a new commit,
   voids the carry. An unfetchable approved head never carries. The gate status
   names the carry: `cleared by owner-approved (carried <old>-><new>, patch-id <id>)`.
-- **`agent-approved`** (applied by an authorized actor with write permission,
-  such as Coordinator Autoland after CI passes) clears R2 pull requests that do
-  not require `owner-approved`.
+- **`agent-approved`** (Coordinator Autoland after CI passes; when
+  `RISK_GATE_COORDINATOR_ID`/`RISK_GATE_COORDINATOR` or `policy.coordinator` is
+  set, only that actor ID is accepted) clears non-redline R2 pull requests.
 - **`require_owner_approval_on_r2` + `owner_approval_paths`**:
   - When `require_owner_approval_on_r2` is `true` and `owner_approval_paths` is
     configured (an array of narrow trust-root paths), **only** changes touching
