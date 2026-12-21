@@ -1464,6 +1464,5 @@ test('advisory counts markdown findings when the marker only flags them', () => 
   assert.equal(evaluate(clean).review.description, '0 findings (advisory)');
 });
 
-// Run auxiliary suites registered here alongside test-gate.cjs.
 require('./test-carry-forward.cjs');
 require('./test-hardening.cjs');
