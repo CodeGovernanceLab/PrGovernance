@@ -512,6 +512,20 @@ class SecretScanTests(unittest.TestCase):
             {row['RuleID'] for row in self.detect(f'{tax_note}\n{capital_note}\n', 'notes.txt')},
         )
 
+    def test_published_ipv4_constants_are_exempt_exactly(self):
+        published = (
+            '168.63.129.16', '192.88.99.0', '192.88.99.1', '192.0.0.9', '100.64.0.1', '93.184.216.34',
+            '192.0.0.0', '169.254.169.254', '198.18.0.1', '224.0.0.1', '240.0.0.1',
+        )
+        self.assertEqual(self.detect('\n'.join(published) + '\n', 'published.txt'), [])
+        # Neighbours in the same blocks stay findings, one per line.
+        neighbours = []
+        for address in published:
+            prefix, last = address.rsplit('.', 1)
+            neighbours.append(f'{prefix}.{int(last) ^ 2}')
+        rows = self.detect('\n'.join(neighbours) + '\n', 'neighbours.txt')
+        self.assertEqual([row['RuleID'] for row in rows], ['public-ipv4'] * len(neighbours))
+
 
 if __name__ == '__main__':
     unittest.main()
