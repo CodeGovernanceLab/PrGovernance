@@ -387,8 +387,9 @@ function main(argv) {
           continue;
         }
       }
-    } catch {
-      openPulls = [];
+    } catch (error) {
+      results.failed.push({ repo, reason: `open pull requests unreadable (${error.message.split('\n')[0]})` });
+      continue;
     }
 
     let branchExists = false;
@@ -435,8 +436,9 @@ function main(argv) {
           }
         }
         pinAtLeastMin = isPinAtLeast(pinned, MIN_POLICY_PIN_SHA, cmpStatus);
-      } catch {
-        policy = null;
+      } catch (error) {
+        results.failed.push({ repo, reason: `policy unreadable (${error.message.split('\n')[0]})` });
+        continue;
       }
     }
 
