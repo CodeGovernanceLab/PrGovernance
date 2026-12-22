@@ -62,3 +62,38 @@ test('completeTemplate accepts explicit no-AI declarations only for the AI secti
   assert.equal(gate.completeTemplate('## AI assistance\nNone\n## What changed\n无\n## How verified\nTests pass.'), false);
   assert.equal(gate.completeTemplate('## AI assistance\nNone\n## What changed\nFix bug.\n## How verified\nN/A'), false);
 });
+
+test('a verified Dependabot action repin needs no template but keeps its risk tier', () => {
+  const commits = [{ sha: '1'.repeat(40), author: { login: 'dependabot[bot]' }, committer: { login: 'web-flow' },
+    parents: [{ sha: 'b'.repeat(40) }], commit: { verification: { verified: true } } }];
+  const oldRef = `actions/checkout@${'2'.repeat(40)} # v7.0.0`;
+  const newRef = `actions/checkout@${'3'.repeat(40)} # v7.0.1`;
+  const workflow = (before, after, extra = {}) => ({ filename: '.github/workflows/docs-check.yml', status: 'modified',
+    sha: 'd'.repeat(40), additions: 1, deletions: 1, patch: `@@ -9 +9 @@\n-${before}\n+${after}`, ...extra });
+  const check = (files, user = { id: 49699333, login: 'dependabot[bot]', type: 'Bot' }) => {
+    const f = fixture({ files, commits, body: 'Bumps the actions group with 1 update.' });
+    f.snapshot.pr.user = user;
+    return evaluate(receiptMarker(f));
+  };
+  const repin = workflow(`      - uses: ${oldRef}`, `      - uses: ${newRef}`);
+  const exempt = check([repin]);
+  assert.equal(exempt.template.exempt, true);
+  assert.equal(exempt.tier, 'R2');
+  assert.equal(exempt.allowed, false);
+  assert.equal(exempt.reason, 'clearing_label_required');
+  const lockfile = { ...repin, filename: 'package-lock.json', patch: '@@ -1 +1 @@\n-old\n+new' };
+  assert.equal(check([repin, lockfile]).template.exempt, true);
+
+  for (const file of [
+    workflow(`      - uses: ${oldRef}`, '      - uses: actions/checkout@v8'),
+    workflow(`      - uses: ${oldRef}`, `      - uses: evil/checkout@${'3'.repeat(40)}`),
+    workflow('    permissions: {}', '    permissions: write-all'),
+    { ...repin, additions: 2 },
+    { ...repin, status: 'renamed', previous_filename: '.github/workflows/old.yml' },
+    { ...repin, filename: 'src/view.js' },
+  ]) {
+    if (file.additions === 2) assert.throws(() => check([file]), /Incomplete patch/);
+    else assert.equal(check([file]).template.ok, false, file.patch);
+  }
+  assert.equal(check([repin], { id: 7, login: 'someone', type: 'User' }).template.ok, false);
+});

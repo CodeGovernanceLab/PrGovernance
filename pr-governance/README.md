@@ -13,7 +13,7 @@ A pull request may merge when all of these hold:
 
 - `pr-template` — the body fills the AI assistance, what changed and how
   verified sections. Verified `dependabot[bot]` pull requests that modify only
-  dependency manifests or lockfiles (including when updated via verified
+  dependency manifests, lockfiles or full-SHA action pins (including when updated via verified
   `web-flow` base-branch merge commits) are exempt from the template body
   requirement.
 - `ai-review` reports feedback from configured reviewers. Default `ai_review` is
