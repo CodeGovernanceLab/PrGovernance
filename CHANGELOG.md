@@ -4,6 +4,8 @@
 
 - The governance tier uses `ai_review: "advisory"` and no longer blocks on open
   review threads: findings are advice in every repository.
+- In this repository only the gate, the policy files, the workflows and the approval
+  scripts need `owner-approved`. Other `scripts/` merge once the checks pass.
 
 ## v3.10.0 (unreleased)
 

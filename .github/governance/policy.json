@@ -18,6 +18,17 @@
     "policy.schema.json",
     "policy.default.json"
   ],
+  "owner_approval_paths": [
+    "pr-governance/",
+    "scripts/policy-tiers.json",
+    "scripts/owner-approve-queue.mjs",
+    "scripts/pin_ruleset_checks.py",
+    ".github/workflows/",
+    ".github/governance/",
+    ".github/scripts/",
+    "policy.schema.json",
+    "policy.default.json"
+  ],
   "dependabot_template_exemption": true,
   "max_evidence_age_hours": 168,
   "blocking_severity": "P1",
