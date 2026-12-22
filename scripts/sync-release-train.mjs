@@ -252,6 +252,14 @@ export function buildTrainPrContent(plan, targetSha) {
   return { title, body };
 }
 
+// GitHub answers 404 for a repository the token may not see. That is expected only for
+// the repositories listed in `updated_by_hand`; every other case is a failure.
+export function unreadableRepository(repo, message, policyManifest) {
+  const known = policyManifest?.updated_by_hand?.[repo];
+  if (known && /\b404\b/.test(message)) return { list: 'deferred', reason: `update by hand: ${known}` };
+  return { list: 'failed', reason: `unreadable (${message.split('\n')[0]})` };
+}
+
 export function formatTrainSummaryMarkdown(results, targetSha, dryRun) {
   const short = String(targetSha || '').slice(0, 8);
   const header = `### PrGovernance Weekly Release Train (\`${short}\`${dryRun ? ' · dry-run' : ''})`;
@@ -260,7 +268,7 @@ export function formatTrainSummaryMarkdown(results, targetSha, dryRun) {
     '',
     `- Opened / planned: ${results.opened.length}`,
     `- Up to date (skipped): ${results.skipped.length}`,
-    `- Deferred (existing governance PR): ${results.deferred.length}`,
+    `- Deferred: ${results.deferred.length}`,
     `- Failed / unreadable: ${results.failed.length}`,
   ];
   if (results.opened.length) {
@@ -408,7 +416,8 @@ function main(argv) {
     try {
       base = retry(() => api(`repos/${repo}`)).default_branch;
     } catch (error) {
-      results.failed.push({ repo, reason: `unreadable (${error.message.split('\n')[0]})` });
+      const bucket = unreadableRepository(repo, error.message, policyManifest);
+      results[bucket.list].push({ repo, reason: bucket.reason });
       continue;
     }
 
