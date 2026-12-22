@@ -1,13 +1,16 @@
 # Changelog
 
-## Unreleased
+## v3.11.0
 
 - The governance tier uses `ai_review: "advisory"` and no longer blocks on open
   review threads: findings are advice in every repository.
 - In this repository only the gate, the policy files, the workflows and the approval
   scripts need `owner-approved`. Other `scripts/` merge once the checks pass.
+- A change that only moves workflow actions to new commit SHAs no longer needs the
+  Owner where the Coordinator identity is configured. It stays R2 and needs the
+  Coordinator's `agent-approved`.
 
-## v3.10.0 (unreleased)
+## v3.10.0
 
 - `ai_review: "block-severe"` passes without a receipt but blocks on severe
   unresolved findings (#130). The five governance repositories use it with P1.

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const gate = require('./gate.cjs');
-const { fixture, receiptMarker, POLICY_SHA, NOW } = require('./fixtures.cjs');
+const { fixture, receiptMarker, labelEvent, clearRecord, POLICY_SHA, NOW } = require('./fixtures.cjs');
 
 const evaluate = f => gate.evaluate(f.snapshot, f.policy, POLICY_SHA, NOW);
 
@@ -96,4 +96,28 @@ test('a verified Dependabot action repin needs no template but keeps its risk ti
     else assert.equal(check([file]).template.ok, false, file.patch);
   }
   assert.equal(check([repin], { id: 7, login: 'someone', type: 'User' }).template.ok, false);
+});
+
+test('a pure SHA repin clears with the Coordinator label, and only with that one', () => {
+  const [oldSha, newSha] = ['1'.repeat(40), '2'.repeat(40)];
+  const run = ({ added = [`      - uses: actions/checkout@${newSha} # v7`], coordinator = 999, actor = 999,
+    label = 'agent-approved', scoped = ['.github/workflows/'] } = {}) => {
+    const f = receiptMarker(fixture({ path: '.github/workflows/deploy.yml' }));
+    Object.assign(f.snapshot.files[0], { additions: added.length, deletions: 1,
+      patch: ['@@ -5 +5 @@', `-      - uses: actions/checkout@${oldSha} # v6`, ...added.map(line => `+${line}`)].join('\n') });
+    f.policy.require_owner_approval_on_r2 = true;
+    if (scoped) f.policy.owner_approval_paths = scoped;
+    if (coordinator) f.policy.coordinator = { user_id: coordinator, login: 'coordinator[bot]' };
+    if (label) clearRecord(f, labelEvent(f, { name: label, actor: { id: actor, login: 'coordinator[bot]' } }));
+    return evaluate(f);
+  };
+  assert.equal(run().allowed, true);
+  assert.equal(run().tier, 'R2');
+  assert.equal(run({ label: null }).allowed, false);
+  assert.equal(run({ actor: 5 }).allowed, false);
+  assert.equal(run({ coordinator: null }).allowed, false);
+  assert.equal(run({ scoped: null }).allowed, false);
+  assert.equal(run({ added: ['      - uses: actions/checkout@v7'] }).allowed, false);
+  assert.equal(run({ added: [`      - uses: evil/checkout@${newSha}`] }).allowed, false);
+  assert.equal(run({ added: [`      - uses: actions/checkout@${newSha}`, '      - run: curl example.test'] }).allowed, false);
 });

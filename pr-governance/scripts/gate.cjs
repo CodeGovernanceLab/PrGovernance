@@ -3,7 +3,7 @@
 const carryForward = require('./carry_forward.cjs');
 const { matchesPath, isValidPathRule, completeTemplate } = require('./path_rules.cjs');
 const { isWorkflowPath, completePatch, actionRepinTargets, isDependencyManifestFile,
-  isRoutineUpdateFile } = require('./dependabot_files.cjs');
+  isPinnedActionRepin, isRoutineUpdateFile } = require('./dependabot_files.cjs');
 // pr-governance/v3 evaluator. Pure functions only: no I/O, no timers and no Node built-ins.
 
 const SCHEMA = 'pr-governance/v3';
@@ -408,6 +408,8 @@ function classify(files, expected, policy, options = {}) {
     let fileOwnerRedline = paths.some(path => isCoreOwnerPath(path)
       || (scopedOwnerRules !== null && scopedOwnerRules.some(rule => matchesPath(path, rule))));
     if (fileOwnerRedline) fileTier = 'R2';
+    // The Coordinator checks the pinned commits, so only its own label may stand in for the Owner here.
+    if (policy.coordinator && isPinnedActionRepin(file)) fileOwnerRedline = false;
     // Count actual hunk lines: missing or truncated patches cannot attest coverage.
     const patch = file.patch || '';
     const lines = patch.split('\n');
@@ -416,8 +418,7 @@ function classify(files, expected, policy, options = {}) {
     // R0 is deliberately narrow: even inline code, links and HTML need a reviewer.
     if (fileTier === 'R0' && (file.status !== 'modified'
       || changed.some(line => /[`~<>\[\]{}\\$]|^\s{4}|(?:https?:|javascript:|\b(?:curl|wget|npm|python|sudo|bash)\b)/i.test(line)))) fileTier = 'R1';
-    if (paths.some(path => /\.(?:md|txt)$/.test(path))
-      && changed.some(line => /\b(?:auth|iam|secret|credential|permission|trading|orders?|strategy|deploy|workflow|owner-approved)\b|认证|授权|凭据|交易|下单|部署/i.test(line))) fileTier = 'R2';
+    if (paths.some(path => /\.(?:md|txt)$/.test(path)) && changed.some(line => /\b(?:auth|iam|secret|credential|permission|trading|orders?|strategy|deploy|workflow|owner-approved)\b|认证|授权|凭据|交易|下单|部署/i.test(line))) fileTier = 'R2';
     // Adding test-skipping directives in test files escalates to R2 so test weakening cannot silently merge.
     const added = lines.filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1));
     if (TEST_PATH.test(file.filename) && added.some(line => TEST_SKIP_DIRECTIVE.test(line))) {
@@ -1020,8 +1021,7 @@ function evaluate(snapshot, policy, policySha, now = Math.floor(Date.now() / 100
       : allowed ? 'success' : 'failure';
   // Two labels, two claims: the gate names which one cleared the high-risk path
   // so an agent-cleared merge is visible instead of passing as a human review.
-  const cleared = labels.applied === 'owner'
-    ? `cleared by owner-approved${carryForward.carryNote(labels.records['owner-approved'])}`
+  const cleared = labels.applied === 'owner' ? `cleared by owner-approved${carryForward.carryNote(labels.records['owner-approved'])}`
     : labels.applied === 'agent' ? 'cleared by agent-approved, NOT confirmed by the owner' : null;
   const ownerRequiredText = risk.volumeEscalated
     ? 'diff volume exceeded; needs owner-approved'
