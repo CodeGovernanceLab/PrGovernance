@@ -129,6 +129,24 @@ def _pinned_workflow(template_text: str, sha: str) -> str:
     )
 
 
+def _scaffold_public_gate(target_dir: Path, gov_root: Path, sha: str) -> list[str]:
+    """Write the gate and scanning workflows and the policy they read."""
+    created = []
+    # The review-request workflow is intentionally not scaffolded: the
+    # scheduled nudge is being retired (PrGovernance#64), so a new
+    # repository gets only the gate and scanning workflows.
+    for name in ("gitleaks.yml", "risk-gate.yml", "pr-review-signal.yml"):
+        src = gov_root / "pr-governance/templates" / name
+        path = f".github/workflows/{name}"
+        if src.exists() and _write_if_missing(target_dir / path, _pinned_workflow(src.read_text(encoding="utf-8"), sha)):
+            created.append(path)
+    # The gate reads this file from the default branch and blocks every pull request without it.
+    policy = (gov_root / "pr-governance/policy.default.json").read_text(encoding="utf-8")
+    if _write_if_missing(target_dir / ".github/governance/policy.json", policy):
+        created.append(".github/governance/policy.json")
+    return created
+
+
 def scaffold_repo(
     target_dir: Path,
     *,
@@ -160,16 +178,7 @@ def scaffold_repo(
         created.append(".pre-commit-config.yaml")
 
     if visibility == "public":
-        tpl_dir = gov_root / "pr-governance/templates"
-        # The review-request workflow is intentionally not scaffolded: the
-        # scheduled nudge is being retired (PrGovernance#64), so a new
-        # repository gets only the gate and scanning workflows.
-        for tpl_name in ("gitleaks.yml", "risk-gate.yml", "pr-review-signal.yml"):
-            src = tpl_dir / tpl_name
-            if src.exists():
-                dst = target_dir / ".github/workflows" / tpl_name
-                if _write_if_missing(dst, _pinned_workflow(src.read_text(encoding="utf-8"), pr_governance_sha)):
-                    created.append(f".github/workflows/{tpl_name}")
+        created += _scaffold_public_gate(target_dir, gov_root, pr_governance_sha)
     else:
         local_dir = gov_root / "local"
         for hook in ("commit-msg", "pre-commit", "pre-push", "governance.py"):
@@ -209,12 +218,35 @@ def scaffold_repo(
     return created
 
 
+REQUIRED_CONTEXTS = ("Gitleaks", "pr-template", "ai-review", "risk-gate")
+
+
+def _add_required_checks(repo_slug: str, branch: str) -> bool:
+    """Add the checks to an already protected branch and change nothing else; False when it is unprotected."""
+    path = f"repos/{repo_slug}/branches/{branch}/protection"
+    current = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+    if current.returncode != 0:
+        if "404" in current.stderr:
+            return False
+        raise RuntimeError(f"cannot read branch protection of {repo_slug}: {current.stderr.strip()[:200]}")
+    checks = json.loads(current.stdout).get("required_status_checks")
+    if not checks:
+        raise RuntimeError(f"{repo_slug}:{branch} is protected without required checks; add them by hand")
+    contexts = list(dict.fromkeys([*(checks.get("contexts") or []), *REQUIRED_CONTEXTS]))
+    payload = {"strict": bool(checks.get("strict")), "contexts": contexts}
+    subprocess.run(["gh", "api", "-X", "PATCH", f"{path}/required_status_checks", "--input", "-"],
+                   input=json.dumps(payload), text=True, check=True)
+    return True
+
+
 def apply_branch_protection(repo_slug: str, branch: str = "main") -> None:
-    """Apply standard required checks on a public GitHub repository."""
+    """Require the standard checks on a public GitHub repository, keeping existing protection."""
+    if _add_required_checks(repo_slug, branch):
+        return
     payload = {
         "required_status_checks": {
             "strict": True,
-            "contexts": ["Gitleaks", "pr-template", "ai-review", "risk-gate"],
+            "contexts": list(REQUIRED_CONTEXTS),
         },
         "enforce_admins": True,
         "required_pull_request_reviews": None,
