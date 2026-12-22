@@ -15,6 +15,9 @@
   need no pull request template (#132).
 - The release train reports unreadable policies and pull request lists as failures
   (#133), and a tier sync can no longer switch an approval rule off.
+- A change that only moves workflow actions to new commit SHAs no longer needs the
+  Owner where the Coordinator identity is configured. It stays R2 and needs the
+  Coordinator's `agent-approved`.
 
 ## v3.8.0 and v3.9.0
 
