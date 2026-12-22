@@ -32,13 +32,23 @@ export const RISK_GATE_PATH = '.github/workflows/risk-gate.yml';
 const SHA_RE = /^[a-f0-9]{40}$/;
 const USES_PRG_LINE_RE = /^(\s*(?:-\s*)?uses:\s*['"]?CodeGovernanceLab\/PrGovernance(?:\/[^\s@'"]*)?@)([^\s'"#]+)(['"]?(?:\s*#.*)?)$/;
 
-export function replacePrGovernanceUses(content, targetSha) {
+// Consumers from before the repository moved. GitHub redirects the old address, so an
+// outdated gate keeps running there and nothing else reports it.
+const OLD_ADDRESS_RE = /^\s*(?:-\s*)?uses:\s*['"]?(?!CodeGovernanceLab\/)[\w.-]+\/PrGovernance(?:\/[^\s@'"]*)?@/im;
+export const usesOldAddress = content => OLD_ADDRESS_RE.test(String(content || ''));
+
+const versionComment = (rest, version) => {
+  const quote = /^['"]/.exec(rest)?.[0] || '';
+  return version ? `${quote} # ${version}` : rest.replace(/\s*#\s*v\d[\w.]*/, '');
+};
+
+export function replacePrGovernanceUses(content, targetSha, version = '') {
   const replacedRefs = [];
   const nextLines = String(content || '').split('\n').map(line => {
     const m = USES_PRG_LINE_RE.exec(line);
     if (!m || m[2] === targetSha) return line;
     replacedRefs.push(m[2]);
-    return `${m[1]}${targetSha}${m[3]}`;
+    return `${m[1]}${targetSha}${versionComment(m[3], version)}`;
   });
   return { refs: replacedRefs, nextContent: nextLines.join('\n') };
 }
@@ -92,6 +102,7 @@ export function findOpenTrainOrConflictPr(openPulls, targetBranch) {
 
 export function planRepoReleaseTrain({
   workflows = [],
+  version = '',
   policy = null,
   policyBlobSha = null,
   targetSha,
@@ -102,7 +113,7 @@ export function planRepoReleaseTrain({
 }) {
   const pinUpdates = [];
   for (const wf of workflows) {
-    const { refs, nextContent: pinned } = replacePrGovernanceUses(wf.content, targetSha);
+    const { refs, nextContent: pinned } = replacePrGovernanceUses(wf.content, targetSha, version);
     const nextContent = wf.path === RISK_GATE_PATH ? addCoordinatorEnv(pinned) : pinned;
     if (nextContent === wf.content) continue;
     pinUpdates.push({
@@ -373,6 +384,16 @@ function main(argv) {
       targetCmpStatus = '';
     }
   }
+  // Name the release in the pin comment; a commit without a release gets no version comment.
+  let version = '';
+  try {
+    const tags = retry(() => api(`repos/${ACTION}/tags?per_page=100`));
+    version = tags.find(tag => tag.commit?.sha === sha && /^v\d+\.\d+\.\d+$/.test(tag.name))?.name || '';
+  } catch (error) {
+    console.error(`Release tags unreadable (${error.message.split('\n')[0]}).`);
+    return 2;
+  }
+
   const targetPinAtLeastMin = isPinAtLeast(sha, MIN_POLICY_PIN_SHA, targetCmpStatus);
 
   const reposManifest = JSON.parse(readFileSync(join(HERE, 'repos.json'), 'utf8'));
@@ -432,6 +453,12 @@ function main(argv) {
       continue;
     }
 
+    const outdated = workflows.filter(wf => usesOldAddress(wf.content)).map(wf => wf.path);
+    if (outdated.length) {
+      results.failed.push({ repo, reason: `old PrGovernance address in ${outdated.join(', ')}` });
+      continue;
+    }
+
     const tierName = policyManifest.repositories?.[repo] || null;
     const tier = tierName ? policyManifest.tiers?.[tierName] || null : null;
     let policy = null;
@@ -461,6 +488,7 @@ function main(argv) {
 
     const plan = planRepoReleaseTrain({
       workflows,
+      version,
       policy,
       policyBlobSha,
       targetSha: sha,

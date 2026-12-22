@@ -60,6 +60,17 @@ test('planRepoReleaseTrain combines workflow pin and policy tier into one plan',
   assert.match(body, /Synced `\.github\/governance\/policy\.json`/);
 });
 
+test('a new pin names its own release, and an old repository address is detected', async () => {
+  const { replacePrGovernanceUses, usesOldAddress } = await load();
+  const line = tail => `      - uses: CodeGovernanceLab/PrGovernance/pr-governance@${OLD_SHA}${tail}`;
+  const pin = (tail, version) => replacePrGovernanceUses(line(tail), NEW_SHA, version).nextContent.split('@')[1];
+  assert.equal(pin(' # v3.9.0', 'v3.10.0'), `${NEW_SHA} # v3.10.0`);
+  assert.equal(pin('', 'v3.10.0'), `${NEW_SHA} # v3.10.0`);
+  assert.equal(pin(' # v3.9.0', ''), NEW_SHA);
+  assert.equal(usesOldAddress(`steps:\n  - uses: Pigbibi/PrGovernance/pr-governance@${OLD_SHA}\n`), true);
+  assert.equal(usesOldAddress(`steps:\n${line('')}\n  # was Pigbibi/PrGovernance\n`), false);
+});
+
 test('the train adds the Coordinator identity to risk-gate.yml once and nowhere else', async () => {
   const { planRepoReleaseTrain, addCoordinatorEnv, buildTrainPrContent } = await load();
   const step = [
@@ -352,6 +363,7 @@ const file = text => ({ content: Buffer.from(text).toString('base64'), sha: 'blo
 const out = value => { process.stdout.write(JSON.stringify(value)); process.exit(0); };
 if (path.includes(fail)) { process.stderr.write('HTTP 500'); process.exit(1); }
 if (path.includes('/compare/')) out({ status: 'ahead' });
+if (path.includes('/tags?')) out([{ name: 'v9.9.9', commit: { sha: '${NEW_SHA}' } }]);
 if (path.includes('/pulls?')) out([]);
 if (path.includes('/git/ref/')) process.exit(1);
 if (path.includes('/contents/.github/workflows?')) out([{ name: 'risk-gate.yml' }]);
