@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The governance tier uses `ai_review: "advisory"` and no longer blocks on open
+  review threads: findings are advice in every repository.
+
 ## v3.10.0 (unreleased)
 
 - `ai_review: "block-severe"` passes without a receipt but blocks on severe
