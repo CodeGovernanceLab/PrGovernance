@@ -1,6 +1,21 @@
 # Changelog
 
-## v3.7.0 (unreleased)
+## v3.10.0 (unreleased)
+
+- `ai_review: "block-severe"` passes without a receipt but blocks on severe
+  unresolved findings (#130). The five governance repositories use it with P1.
+- `agent-approved` can be bound to the Coordinator identity (#130). The release
+  train adds the two workflow variables that consumers need.
+- Verified Dependabot pull requests that only move actions to new full commit SHAs
+  need no pull request template (#132).
+- The release train reports unreadable policies and pull request lists as failures
+  (#133), and a tier sync can no longer switch an approval rule off.
+
+## v3.8.0 and v3.9.0
+
+- See the GitHub releases.
+
+## v3.7.0
 
 - `owner-approved` carry-forward is now decided by the PR's own diff. A
   head-bound approval carries across verified base merges only when

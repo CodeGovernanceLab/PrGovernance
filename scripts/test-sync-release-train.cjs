@@ -27,7 +27,7 @@ test('planRepoReleaseTrain combines workflow pin and policy tier into one plan',
       blocking_severity: 'P2',
       block_unresolved_threads: true,
       require_clearing_label_on_r2: true,
-      require_owner_approval_on_r2: true,
+      require_owner_approval_on_r2: false,
       owner_approval_paths: ['.github/workflows'],
     },
     policyBlobSha: 'blob-pol',
@@ -58,6 +58,28 @@ test('planRepoReleaseTrain combines workflow pin and policy tier into one plan',
   assert.match(title, /pin \+ standard policy/);
   assert.match(body, /## What changed\n\n- Pinned/);
   assert.match(body, /Synced `\.github\/governance\/policy\.json`/);
+});
+
+test('the train adds the Coordinator identity to risk-gate.yml once and nowhere else', async () => {
+  const { planRepoReleaseTrain, addCoordinatorEnv, buildTrainPrContent } = await load();
+  const step = [
+    `        uses: CodeGovernanceLab/PrGovernance/pr-governance@${NEW_SHA}`,
+    '        env:',
+    '          GOVERNANCE_OWNER_LOGIN: ${{ vars.RISK_GATE_OWNER }}',
+    '        with:', '          mode: gate', ''].join('\n');
+  const plan = planRepoReleaseTrain({
+    workflows: [
+      { path: '.github/workflows/risk-gate.yml', content: step + step },
+      { path: '.github/workflows/other.yml', content: step },
+    ],
+    targetSha: NEW_SHA,
+  });
+  assert.equal(plan.pinUpdates.length, 1);
+  const next = plan.pinUpdates[0].nextContent;
+  assert.equal(next.match(/^ {10}GOVERNANCE_COORDINATOR_ID: \$\{\{ vars\.RISK_GATE_COORDINATOR_ID \}\}$/gm).length, 2);
+  assert.equal(next.match(/^ {10}GOVERNANCE_COORDINATOR_LOGIN: \$\{\{ vars\.RISK_GATE_COORDINATOR \}\}$/gm).length, 2);
+  assert.equal(addCoordinatorEnv(next), next);
+  assert.match(buildTrainPrContent(plan, NEW_SHA).body, /Coordinator identity/);
 });
 
 test('planRepoReleaseTrain skips repo already synced on pin and policy', async () => {

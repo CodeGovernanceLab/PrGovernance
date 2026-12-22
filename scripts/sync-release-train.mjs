@@ -43,6 +43,19 @@ export function replacePrGovernanceUses(content, targetSha) {
   return { refs: replacedRefs, nextContent: nextLines.join('\n') };
 }
 
+// The gate binds agent-approved to the Coordinator only when the consumer passes these
+// variables. Older workflow copies lack them, and a pin bump alone cannot add them.
+export function addCoordinatorEnv(content) {
+  const text = String(content || '');
+  if (text.includes('GOVERNANCE_COORDINATOR_ID')) return text;
+  return text.replace(
+    /^([ \t]*)GOVERNANCE_OWNER_LOGIN: \$\{\{ vars\.RISK_GATE_OWNER \}\}$/gm,
+    (line, indent) => [line,
+      `${indent}GOVERNANCE_COORDINATOR_ID: \${{ vars.RISK_GATE_COORDINATOR_ID }}`,
+      `${indent}GOVERNANCE_COORDINATOR_LOGIN: \${{ vars.RISK_GATE_COORDINATOR }}`].join('\n'),
+  );
+}
+
 export function trainBranchName(sha) {
   return `chore/pr-governance-train-${String(sha || '').slice(0, 8)}`;
 }
@@ -89,8 +102,9 @@ export function planRepoReleaseTrain({
 }) {
   const pinUpdates = [];
   for (const wf of workflows) {
-    const { refs, nextContent } = replacePrGovernanceUses(wf.content, targetSha);
-    if (!refs.length) continue;
+    const { refs, nextContent: pinned } = replacePrGovernanceUses(wf.content, targetSha);
+    const nextContent = wf.path === RISK_GATE_PATH ? addCoordinatorEnv(pinned) : pinned;
+    if (nextContent === wf.content) continue;
     pinUpdates.push({
       path: wf.path,
       blobSha: wf.blobSha || null,
@@ -188,6 +202,9 @@ export function buildTrainPrContent(plan, targetSha) {
   if (hasPins) {
     const paths = plan.pinUpdates.map(u => `\`${u.path}\``).join(', ');
     changedLines.push(`- Pinned \`${ACTION}\` references in ${paths} to \`${short}\` (\`${targetSha}\`).`);
+    if (plan.pinUpdates.some(u => u.path === RISK_GATE_PATH && String(u.nextContent).includes('GOVERNANCE_COORDINATOR_ID'))) {
+      changedLines.push('- The risk gate receives the Coordinator identity, so only the Coordinator can grant `agent-approved` once the variables are set.');
+    }
   }
   if (hasPolicy) {
     const fields = FIELDS
