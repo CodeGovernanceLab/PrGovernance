@@ -388,3 +388,14 @@ out({ default_branch: 'main' });
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('only a listed repository may be out of reach, and only because it is hidden', async () => {
+  const { unreadableRepository } = await load();
+  const manifest = { updated_by_hand: { 'Org/Hidden': 'private' } };
+  assert.deepEqual(unreadableRepository('Org/Hidden', 'gh: Not Found (HTTP 404)', manifest),
+    { list: 'deferred', reason: 'update by hand: private' });
+  assert.equal(unreadableRepository('Org/Hidden', 'HTTP 500', manifest).list, 'failed');
+  assert.equal(unreadableRepository('Org/Other', 'gh: Not Found (HTTP 404)', manifest).list, 'failed');
+  const real = require('./policy-tiers.json');
+  for (const repo of Object.keys(real.updated_by_hand)) assert.ok(real.repositories[repo], repo);
+});
