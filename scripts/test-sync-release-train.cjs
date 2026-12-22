@@ -337,3 +337,42 @@ test('replacePrGovernanceUses rewrites only targeted uses lines without corrupti
   assert.match(nextContent, /echo "branch is main"/);
   assert.match(nextContent, /actions\/checkout@main/);
 });
+
+test('an unreadable policy or pull request list is a failure, never "up to date"', () => {
+  const { spawnSync } = require('node:child_process');
+  const { chmodSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { delimiter, join } = require('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'train-gh-'));
+  // Offline gh: pins are already current, so only the failing read can be reported.
+  writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node
+const path = process.argv[3];
+const fail = process.env.FAIL_READ;
+const file = text => ({ content: Buffer.from(text).toString('base64'), sha: 'blob' });
+const out = value => { process.stdout.write(JSON.stringify(value)); process.exit(0); };
+if (path.includes(fail)) { process.stderr.write('HTTP 500'); process.exit(1); }
+if (path.includes('/compare/')) out({ status: 'ahead' });
+if (path.includes('/pulls?')) out([]);
+if (path.includes('/git/ref/')) process.exit(1);
+if (path.includes('/contents/.github/workflows?')) out([{ name: 'risk-gate.yml' }]);
+if (path.includes('/contents/.github/workflows/')) {
+  out(file('uses: CodeGovernanceLab/PrGovernance/pr-governance@${NEW_SHA}'));
+}
+out({ default_branch: 'main' });
+`);
+  chmodSync(join(dir, 'gh'), 0o755);
+  try {
+    for (const [read, reason] of [['policy.json', /policy unreadable/], ['/pulls?', /open pull requests unreadable/]]) {
+      const res = spawnSync(process.execPath, [join(__dirname, 'sync-release-train.mjs'), '--dry-run', '--sha', NEW_SHA,
+        '--repo', 'QuantStrategyLab/QuantPlatformKit'], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, FAIL_READ: read },
+      });
+      assert.equal(res.status, 1, res.stdout + res.stderr);
+      assert.match(res.stdout, reason);
+      assert.match(res.stdout, /Up to date \(skipped\): 0/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
