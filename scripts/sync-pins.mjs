@@ -24,6 +24,12 @@ export function pinnedRefs(content) {
     .map(match => match[1]);
 }
 
+// Only the ref of a governance reference changes. The same text elsewhere, such as a
+// branch filter or another action on `main`, stays as it is.
+export function replacePins(content, sha) {
+  return String(content).replace(new RegExp(`(${ACTION}[^@\\s]*@)[^\\s'"]+`, 'g'), `$1${sha}`);
+}
+
 export function replacementRefs(content, sha) {
   return pinnedRefs(content).filter(ref => ref !== sha);
 }
@@ -226,7 +232,7 @@ function main(argv) {
     try {
       if (!branchExists) createBranch(repo, branch, base);
       for (const item of pending) {
-        const next = item.refs.reduce((text, ref) => text.split(ref).join(sha), item.content);
+        const next = replacePins(item.content, sha);
         put(repo, item.path, next, item.blob, branch, `chore(governance): pin ${ACTION} to ${short}`);
       }
       console.log(`${repo}: ${openPull(repo, branch, base, `chore(governance): pin ${ACTION} to ${short}`, BODY)}`);

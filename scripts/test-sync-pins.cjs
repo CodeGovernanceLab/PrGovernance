@@ -49,3 +49,15 @@ test('parseExtraRepos collects repeatable --repo targets for private or ad-hoc s
   );
   assert.deepEqual(parseExtraRepos(['--sha', 'a'.repeat(40)]), []);
 });
+
+test('an update changes the governance reference only', async () => {
+  const { replacePins } = await load();
+  const sha = 'c'.repeat(40);
+  const body = ref => [
+    'on:', '  push:', '    branches: [main]', 'steps:',
+    `  - uses: CodeGovernanceLab/PrGovernance/pr-governance@${ref}`,
+    '  - uses: actions/checkout@main',
+  ].join('\n');
+  assert.equal(replacePins(body('main'), sha), body(sha));
+  assert.equal(replacePins(body(sha), sha), body(sha));
+});

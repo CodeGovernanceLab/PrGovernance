@@ -1,8 +1,11 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from scripts import init_repo
 from scripts.init_repo import scaffold_repo
 from scripts.org_audit import evaluate_repo_snapshot
 
@@ -32,6 +35,32 @@ class InitRepoAndAuditTests(unittest.TestCase):
             self.assertFalse((target / ".github/workflows/review-nudge.yml").exists())
             pyright = json.loads((target / "pyrightconfig.json").read_text(encoding="utf-8"))
             self.assertEqual(pyright["include"], ["src/sampleservice"])
+
+    def test_public_scaffold_includes_the_policy_the_gate_requires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            created = scaffold_repo(Path(tmp), repo_slug="Org/New", visibility="public")
+            self.assertIn(".github/governance/policy.json", created)
+            policy = json.loads((Path(tmp) / ".github/governance/policy.json").read_text(encoding="utf-8"))
+            self.assertEqual(policy["ai_review"], "advisory")
+
+    def test_branch_protection_keeps_existing_rules(self):
+        def answer(returncode, stdout="", stderr=""):
+            return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr=stderr)
+
+        protected = json.dumps({"required_status_checks": {"strict": False, "contexts": ["test", "Gitleaks"]},
+                                "required_pull_request_reviews": {"require_code_owner_reviews": True}})
+        with mock.patch.object(init_repo.subprocess, "run", side_effect=[answer(0, protected), answer(0)]) as run:
+            init_repo.apply_branch_protection("Org/Repo")
+        command = run.call_args.args[0]
+        self.assertEqual((command[3], command[4]), ("PATCH", "repos/Org/Repo/branches/main/protection/required_status_checks"))
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]),
+                         {"strict": False, "contexts": ["test", "Gitleaks", "pr-template", "ai-review", "risk-gate"]})
+        with mock.patch.object(init_repo.subprocess, "run", side_effect=[answer(1, stderr="HTTP 404"), answer(0)]) as run:
+            init_repo.apply_branch_protection("Org/Repo")
+        self.assertEqual(run.call_args.args[0][3], "PUT")
+        with mock.patch.object(init_repo.subprocess, "run", return_value=answer(1, stderr="HTTP 502")) as run:
+            self.assertRaises(RuntimeError, init_repo.apply_branch_protection, "Org/Repo")
+        self.assertEqual(run.call_count, 1)
 
     def test_scaffold_private_ts_adds_githooks_and_biome(self):
         with tempfile.TemporaryDirectory() as tmp:
