@@ -58,4 +58,5 @@ function isRoutineUpdateFile(file) {
     && (!file.previous_filename || isDependencyManifestFile(file.previous_filename));
 }
 
-module.exports = { isWorkflowPath, completePatch, actionRepinTargets, isDependencyManifestFile, isRoutineUpdateFile };
+module.exports = { isWorkflowPath, completePatch, actionRepinTargets, isDependencyManifestFile,
+  isPinnedActionRepin, isRoutineUpdateFile };
