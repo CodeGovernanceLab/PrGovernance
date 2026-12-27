@@ -20,7 +20,6 @@
     "QuantStrategyLab/.github",
     "QuantStrategyLab/CharlesSchwabPlatform",
     "QuantStrategyLab/FirstradePlatform",
-    "QuantStrategyLab/FuseControl",
     "QuantStrategyLab/HkEquitySnapshotPipelines",
     "QuantStrategyLab/HkEquityStrategies",
     "QuantStrategyLab/IBKRGatewayManager",

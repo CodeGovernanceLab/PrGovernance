@@ -49,7 +49,6 @@
     "QuantStrategyLab/.github": "standard",
     "QuantStrategyLab/CharlesSchwabPlatform": "strict",
     "QuantStrategyLab/FirstradePlatform": "strict",
-    "QuantStrategyLab/FuseControl": "strict",
     "QuantStrategyLab/HkEquitySnapshotPipelines": "standard",
     "QuantStrategyLab/HkEquityStrategies": "strict",
     "QuantStrategyLab/IBKRGatewayManager": "strict",
