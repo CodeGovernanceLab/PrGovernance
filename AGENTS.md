@@ -2,7 +2,7 @@
 
 ## What this repository is
 
-Shared PR governance, secret scanning, workflow linting, and file-size ratchet, and secret-naming advisory controls for repositories across organizations.
+Shared PR governance, secret scanning, workflow linting, file-size and complexity ratchets, and secret-naming advisory controls for repositories across organizations.
 
 ## Stack
 
@@ -20,7 +20,10 @@ Shared PR governance, secret scanning, workflow linting, and file-size ratchet, 
 
 ```bash
 node --test pr-governance/scripts/test-*.cjs
-PYTHONPATH=pr-governance/scripts python3 -m unittest discover -s pr-governance/scripts -p 'test_file_size_ratchet.py' -v
+node --test scripts/test-*.cjs
+PYTHONPATH=pr-governance/scripts python3 -m unittest discover -s pr-governance/scripts -p 'test_*.py' -v
+python3 -m unittest discover -s local -p 'test_*.py' -v
+PYTHONPATH=. python3 -m unittest discover -s scripts -p 'test_*.py' -v
 python3 local/check_hygiene.py
 actionlint .github/workflows/*.yml
 ```

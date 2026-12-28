@@ -62,8 +62,9 @@ applying changes elsewhere.
 ## Boundaries
 
 The action never checks out pull request code, pushes commits, modifies labels,
-or merges pull requests. AI review is `advisory` by default: findings and missing
-receipts never block merges unless a repository explicitly sets
+or merges pull requests. AI review is `advisory` by default: findings and
+missing receipts never block merges unless a repository explicitly sets
+`"ai_review": "block-severe"` (blocks only severe unresolved findings) or
 `"ai_review": "required"`. Screenshots and prose claims never count as receipts.
 
 When `require_owner_approval_on_r2` is paired with `owner_approval_paths`, only
