@@ -227,9 +227,12 @@ trusted copy.
   author-matched `ai-review-receipt:v1`, explicit complete coverage on receipt
   markers, and no unresolved blocking findings on the current head (default
   `blocking_severity` is `P2`: `P0`/`CRITICAL`, `P1`/`HIGH`, and `P2`/`MEDIUM`
-  block; `P3`/`LOW` stays advisory). (`"cursor"` / `cursor[bot]` is retired and
-  kept in `merge_gate.py` only for backwards compatibility; do not configure it
-  for new repositories.)
+  block; `P3`/`LOW` stays advisory). Setting `"ai_review": "advisory"` in
+  `governance/policy.json` disables local AI-receipt blocking without changing
+  T2 label, template, secret-scan, or CI checks; omitting `ai_review` or setting
+  `"ai_review": "required"` keeps existing receipt enforcement. (`"cursor"` /
+  `cursor[bot]` is retired and kept in `merge_gate.py` only for backwards
+  compatibility; do not configure it for new repositories.)
 - If `governance/policy.json` is not on the repository default branch yet,
   `merge_gate.py --pr <number>` refuses instead of falling back to the pull
   request head. Pass an out-of-band trusted `--policy-file <path>` (outside the

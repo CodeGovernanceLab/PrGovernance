@@ -11,22 +11,26 @@
       "blocking_severity": "P2",
       "block_unresolved_threads": true,
       "require_clearing_label_on_r2": true,
-      "require_owner_approval_on_r2": true
+      "require_owner_approval_on_r2": true,
+      "ai_review": "advisory"
     },
     "standard": {
       "blocking_severity": "P2",
       "block_unresolved_threads": false,
       "require_clearing_label_on_r2": true,
-      "require_owner_approval_on_r2": false
+      "require_owner_approval_on_r2": false,
+      "ai_review": "advisory"
     },
     "relaxed": {
       "blocking_severity": "P1",
       "block_unresolved_threads": false,
       "require_clearing_label_on_r2": false,
-      "require_owner_approval_on_r2": false
+      "require_owner_approval_on_r2": false,
+      "ai_review": "advisory"
     }
   },
   "updated_by_hand": {
+    "Pigbibi/TelecomMonthlyClaim": "private repository that the train token cannot read",
     "QuantStrategyLab/QuantInternalOps": "private repository that the train token cannot read"
   },
   "repositories": {
@@ -46,6 +50,7 @@
     "Pigbibi/PushPlusSmsToTelegram": "relaxed",
     "Pigbibi/TelegramAgentBot": "relaxed",
     "Pigbibi/TelegramAutoSignBot": "relaxed",
+    "Pigbibi/TelecomMonthlyClaim": "relaxed",
     "QuantStrategyLab/.github": "standard",
     "QuantStrategyLab/CharlesSchwabPlatform": "strict",
     "QuantStrategyLab/FirstradePlatform": "strict",

@@ -17,6 +17,7 @@
     "Pigbibi/PushPlusSmsToTelegram",
     "Pigbibi/TelegramAgentBot",
     "Pigbibi/TelegramAutoSignBot",
+    "Pigbibi/TelecomMonthlyClaim",
     "QuantStrategyLab/.github",
     "QuantStrategyLab/CharlesSchwabPlatform",
     "QuantStrategyLab/FirstradePlatform",
@@ -33,7 +34,6 @@
     "QuantStrategyLab/ShadowResearch",
     "QuantStrategyLab/UsEquitySnapshotPipelines",
     "QuantStrategyLab/UsEquityStrategies",
-    "QuantStrategyLab/quantstrategylab.github.io",
-    "Pigbibi/TelecomMonthlyClaim"
+    "QuantStrategyLab/quantstrategylab.github.io"
   ]
 }

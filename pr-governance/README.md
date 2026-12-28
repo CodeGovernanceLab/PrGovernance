@@ -2,10 +2,10 @@
 
 One composite action and its caller workflow templates shared by governed public
 repositories across the organizations. AI review defaults to `advisory`
-(`policy.default.json`): findings and missing receipts are reported on the
-`ai-review` status without blocking merges unless a repository explicitly sets
-`"ai_review": "required"`. No workflow identifies or depends on the agent that
-wrote a pull request.
+(`policy.default.json`): findings and missing receipts are reported on
+`ai-review` without blocking merges unless a repository explicitly sets
+`"ai_review": "block-severe"` or `"ai_review": "required"`. No workflow
+identifies or depends on the agent that wrote a pull request.
 
 ## What is enforced
 
@@ -141,8 +141,8 @@ block only in `"ai_review": "required"` mode when `block_unresolved_threads` is
 not `false`; repositories managed by Autoland disable GitHub's conversation
 resolution branch rule because review tracking uses head-bound receipts.
 
-Template, relevant base freshness, CI, secret scanning, path classification, and
-clearing-label rules still apply in both `advisory` and `required` modes.
+Template, base freshness, CI, secret scanning, path classification, and
+clearing-label rules apply across `advisory`, `block-severe`, and `required`.
 
 ### Optional review-request nudge (`mode: nudge`)
 

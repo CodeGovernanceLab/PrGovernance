@@ -61,7 +61,7 @@ test('the schema file lists exactly the fields the evaluator enforces', () => {
     'dependabot_template_exemption', 'max_evidence_age_hours'].sort();
   assert.deepEqual(declared, [...validated, 'ai_review', 'autoland', 'owner', 'coordinator', 'reviewer', 'reviewers', 'review_routing',
     'max_r1_diff_lines', 'blocking_severity', 'blocking_severity_by_tier', 'block_unresolved_threads',
-    'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'].sort());
+    'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths', 'shared_module_paths'].sort());
   assert.deepEqual([...schema.required].sort(), validated);
   assert.deepEqual([...schema.properties.mode.enum].sort(), ['enforce', 'local', 'report-only']);
   assert.deepEqual(schema.properties.reviewer.required.sort(), ['app_id', 'login', 'provider', 'user_id']);

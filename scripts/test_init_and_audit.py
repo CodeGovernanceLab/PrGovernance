@@ -314,6 +314,14 @@ class InitRepoAndAuditTests(unittest.TestCase):
             self.assertEqual(org_audit.main(["--owners", "o", "--canonical-sha", sha]), 0)
             self.assertEqual(org_audit.main(["--owners", "o", "--canonical-sha", sha, "--fail-on-findings"]), 1)
 
+        seen_owners: list[str] = []
+        with mock.patch.object(org_audit, "audit_namespace", side_effect=lambda owner, _sha: seen_owners.append(owner) or []):
+            self.assertEqual(org_audit.main(["--canonical-sha", sha]), 0)
+        self.assertEqual(
+            seen_owners,
+            ["CodeGovernanceLab", "Pigbibi", "PigbibiGovOps", "GdeiAssistant", "QuantStrategyLab"],
+        )
+
     def test_evaluate_org_installations_flags_builder_actions_write_and_broad_third_party(self):
         from scripts import org_audit
 

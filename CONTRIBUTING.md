@@ -7,9 +7,10 @@ Thanks for contributing to `CodeGovernanceLab/PrGovernance`.
 1. Branch from `origin/main` using a short prefix such as `feat/`, `fix/`,
    `docs/`, `refactor/`, `test/`, or `chore/`.
 2. Keep pull requests focused. Changes to `pr-governance/` affect downstream
-   repositories across `Pigbibi`, `GdeiAssistant`, and `QuantStrategyLab` on
-   their next pin update; preserve fail-closed behavior and keep changes backwards
-   compatible unless migration notes are included.
+   repositories across `CodeGovernanceLab`, `Pigbibi`, `PigbibiGovOps`,
+   `GdeiAssistant`, and `QuantStrategyLab` on their next pin update; preserve
+   fail-closed behavior and keep changes backwards compatible unless migration
+   notes are included.
 3. Run the local test suites before pushing:
 
 ```sh

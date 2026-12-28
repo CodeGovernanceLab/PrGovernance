@@ -1,9 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- All policy tiers (`governance`, `strict`, `standard`, `relaxed`) now set
+  `ai_review: "advisory"`, and `local/merge_gate.py` accepts
+  `"ai_review": "advisory"` in `governance/policy.json` while keeping existing
+  `codex_required` / `ai_review_providers` defaults when omitted.
+- Listed private repository `Pigbibi/TelecomMonthlyClaim` in `updated_by_hand`
+  so the weekly release train defers it on HTTP 404 instead of failing.
+- Registered `shared_module_paths` in `gate.cjs` and `policy.schema.json`, and
+  aligned the `autoland` schema block with current Autoland settings.
+- Added `PigbibiGovOps` to `org_audit.py` default owners and added
+  `RISK_GATE_OWNER_ID`, `RISK_GATE_COORDINATOR`, and `RISK_GATE_COORDINATOR_ID`
+  to `repo_config_audit.py` default required governance variables.
+
 ## v3.11.0
 
-- The governance tier uses `ai_review: "advisory"` and no longer blocks on open
-  review threads: findings are advice in every repository.
+- The `governance` tier uses `ai_review: "advisory"` and no longer blocks on
+  open review threads.
 - In this repository only the gate, the policy files, the workflows and the approval
   scripts need `owner-approved`. Other `scripts/` merge once the checks pass.
 - A change that only moves workflow actions to new commit SHAs no longer needs the

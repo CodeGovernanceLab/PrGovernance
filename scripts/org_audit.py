@@ -413,7 +413,11 @@ def audit_org_installations(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Weekly centralized governance drift audit.")
-    parser.add_argument("--owners", nargs="+", default=["CodeGovernanceLab", "Pigbibi", "GdeiAssistant", "QuantStrategyLab"])
+    parser.add_argument(
+        "--owners",
+        nargs="+",
+        default=["CodeGovernanceLab", "Pigbibi", "PigbibiGovOps", "GdeiAssistant", "QuantStrategyLab"],
+    )
     parser.add_argument("--canonical-sha", required=True)
     parser.add_argument("--private-dir", type=Path, default=None, help="Optional directory of local private repo checkouts")
     parser.add_argument("--run-tools", action="store_true", help="Run installed local static tools (jscpd/vulture/knip) on --private-dir repos")
