@@ -121,3 +121,26 @@ test('a pure SHA repin clears with the Coordinator label, and only with that one
   assert.equal(run({ added: [`      - uses: evil/checkout@${newSha}`] }).allowed, false);
   assert.equal(run({ added: [`      - uses: actions/checkout@${newSha}`, '      - run: curl example.test'] }).allowed, false);
 });
+
+test('shared_module_paths validates through validatePolicy and schema declares latest autoland fields', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const basePolicy = { ...fixture().policy, shared_module_paths: ['src/shared/', 'src/core.ts'] };
+  assert.deepEqual(gate.validatePolicy(basePolicy), basePolicy);
+  assert.throws(() => gate.validatePolicy({ ...basePolicy, shared_module_paths: ['/abs/path'] }), /Invalid shared_module_paths rule/);
+  assert.throws(() => gate.validatePolicy({ ...basePolicy, shared_module_paths: ['../escape'] }), /Invalid shared_module_paths rule/);
+  assert.throws(() => gate.validatePolicy({ ...basePolicy, shared_module_paths: ['src/a/', 'src/a/'] }), /Duplicate rule in shared_module_paths/);
+  assert.throws(() => gate.validatePolicy({ ...basePolicy, shared_module_paths: 'src/shared/' }), /Invalid shared_module_paths/);
+
+  const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'policy.schema.json'), 'utf8'));
+  assert.ok(schema.properties.shared_module_paths);
+  const autolandProps = schema.properties.autoland.properties;
+  for (const field of [
+    'auto_pins', 'auto_workflows', 'auto_code_paths', 'merge_deploys_urgency', 'red_paths',
+    'funds_path_repo', 'funds_paths', 'unattended_funds_deny_paths', 'required_checks',
+    'trusted_actions', 'merge_queue', 'closed_branch_grace_days', 'ci_wait_timeout_hours',
+    'ai_review_followup_wait_minutes', 'timers', 'ops_dispatch', 'ops_toggle',
+  ]) {
+    assert.ok(autolandProps[field], `missing autoland schema property: ${field}`);
+  }
+});

@@ -66,6 +66,7 @@ SEVERITY_LEVELS: dict[str, int] = {
 }
 BLOCKING_LEVELS: frozenset[str] = frozenset({"P0", "P1", "P2", "P3"})
 DEFAULT_BLOCKING_SEVERITY = "P2"
+AI_REVIEW_MODES: frozenset[str] = frozenset({"advisory", "required"})
 BODY_BRACKET_SEVERITY_RE = re.compile(r"\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*", re.IGNORECASE)
 BODY_DOT_SEVERITY_RE = re.compile(r"· \*\*(Critical|High|Medium|Low)\*\*")
 BODY_BADGE_SEVERITY_RE = re.compile(r"badge/(P[0-3])-")
@@ -1061,7 +1062,18 @@ def codex_verdict(
     )
 
 
+def policy_ai_review_mode(policy: dict[str, Any] | None) -> str:
+    if not isinstance(policy, dict) or policy.get("ai_review") is None:
+        return "required"
+    raw = _expect_str(policy.get("ai_review"), non_empty=True, strip=True)
+    if raw is None or raw not in AI_REVIEW_MODES:
+        raise Refusal("Invalid ai_review in governance policy")
+    return raw
+
+
 def policy_review_providers(policy: dict[str, Any]) -> set[str]:
+    if policy_ai_review_mode(policy) == "advisory":
+        return set()
     if policy.get("codex_required", True) is True:
         return {"codex"}
     configured = _expect_list(policy.get("ai_review_providers"))
@@ -1567,28 +1579,14 @@ def symlink_entries(
 
 
 def _review_verdict_for_policy(
-    repo: str,
-    number: int,
-    head: str,
-    providers: set[str],
-    base_changed_at: dt.datetime | None,
-    blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
+    repo: str, number: int, head: str, providers: set[str],
+    base_changed_at: dt.datetime | None, blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
 ) -> tuple[str, str]:
     if providers == {"codex"}:
-        return codex_verdict(
-            repo,
-            number,
-            head,
-            base_changed_at=base_changed_at,
-            blocking_severity=blocking_severity,
-        )
+        return codex_verdict(repo, number, head, base_changed_at=base_changed_at, blocking_severity=blocking_severity)
     return ai_review_verdict(
-        repo,
-        number,
-        head,
-        allowed_providers=providers,
-        base_changed_at=base_changed_at,
-        blocking_severity=blocking_severity,
+        repo, number, head, allowed_providers=providers,
+        base_changed_at=base_changed_at, blocking_severity=blocking_severity,
     )
 
 

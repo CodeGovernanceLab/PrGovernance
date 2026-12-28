@@ -12,7 +12,7 @@ const POLICY_FIELDS = ['version', 'mode', 'r0_paths', 'r2_paths',
   'dependabot_template_exemption', 'max_evidence_age_hours'];
 const POLICY_OPTIONAL_FIELDS = ['ai_review', 'autoland', 'owner', 'coordinator', 'reviewer', 'reviewers', 'review_routing',
   'max_r1_diff_lines', 'blocking_severity', 'blocking_severity_by_tier', 'block_unresolved_threads',
-  'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths'];
+  'require_clearing_label_on_r2', 'require_owner_approval_on_r2', 'owner_approval_paths', 'shared_module_paths'];
 // A policy file may leave the reviewer identity to protected configuration, so
 // a missing reviewer names every accepted source instead of surfacing as a
 // generic field error. The three legacy variables remain a valid explicit
@@ -259,8 +259,8 @@ function validatePolicy(policy) {
     assert(isPositiveId(policy.coordinator.user_id), 'Invalid coordinator user id');
     assert(typeof policy.coordinator.login === 'string' && policy.coordinator.login.length > 0, 'Invalid coordinator login');
   }
-  for (const field of ['r0_paths', 'r2_paths', 'owner_approval_paths']) {
-    if (field === 'owner_approval_paths' && policy[field] === undefined) continue;
+  for (const field of ['r0_paths', 'r2_paths', 'owner_approval_paths', 'shared_module_paths']) {
+    if ((field === 'owner_approval_paths' || field === 'shared_module_paths') && policy[field] === undefined) continue;
     const rules = policy[field];
     assert(Array.isArray(rules), `Invalid ${field}`);
     assert(new Set(rules).size === rules.length, `Duplicate rule in ${field}`);
