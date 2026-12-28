@@ -398,4 +398,8 @@ test('only a listed repository may be out of reach, and only because it is hidde
   assert.equal(unreadableRepository('Org/Other', 'gh: Not Found (HTTP 404)', manifest).list, 'failed');
   const real = require('./policy-tiers.json');
   for (const repo of Object.keys(real.updated_by_hand)) assert.ok(real.repositories[repo], repo);
+  assert.equal(
+    unreadableRepository('Pigbibi/TelecomMonthlyClaim', 'gh: Not Found (HTTP 404)', real).list,
+    'deferred',
+  );
 });

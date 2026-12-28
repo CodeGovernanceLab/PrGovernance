@@ -7,9 +7,10 @@ printing secret values or variable values:
   2. Default-branch Ruleset / branch protection presence and deadlock check
      (`required_status_checks` with empty `bypass_actors` when `policy.json`
      is in enforce mode).
-  3. Governance variable visibility (`RISK_GATE_OWNER`, `GOVERNANCE_REVIEWERS_JSON`)
-     accounting for GitHub Free orgs not delivering `visibility=selected` org
-     variables to private repositories.
+  3. Governance variable visibility (`RISK_GATE_OWNER`, `RISK_GATE_OWNER_ID`,
+     `RISK_GATE_COORDINATOR`, `RISK_GATE_COORDINATOR_ID`,
+     `GOVERNANCE_REVIEWERS_JSON`) accounting for GitHub Free orgs not delivering
+     `visibility=selected` org variables to private repositories.
   4. Central AI gateway variable visibility (`AI_GATEWAY_URL`) on repositories
      whose workflows invoke `gateway-token` or reference `AI_GATEWAY_URL`.
   5. `CodeGovernanceLab/PrGovernance` workflow SHA pin drift.
@@ -29,7 +30,13 @@ from typing import Callable
 
 PIN_RE = re.compile(r"CodeGovernanceLab/PrGovernance/pr-governance@([0-9a-f]{40})")
 GATEWAY_REF_RE = re.compile(r"(CodeGovernanceLab/AiTaskService/\.github/actions/gateway-token|\bAI_GATEWAY_URL\b)")
-DEFAULT_REQUIRED_GOV_VARS = ("RISK_GATE_OWNER", "GOVERNANCE_REVIEWERS_JSON")
+DEFAULT_REQUIRED_GOV_VARS = (
+    "RISK_GATE_OWNER",
+    "RISK_GATE_OWNER_ID",
+    "RISK_GATE_COORDINATOR",
+    "RISK_GATE_COORDINATOR_ID",
+    "GOVERNANCE_REVIEWERS_JSON",
+)
 GOVERNANCE_CHECKS = ("risk-gate", "pr-template", "ai-review")
 
 

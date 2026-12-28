@@ -1,6 +1,11 @@
 import unittest
 
-from scripts.repo_config_audit import OrgVariableMeta, evaluate_repo_config, is_var_visible
+from scripts.repo_config_audit import (
+    DEFAULT_REQUIRED_GOV_VARS,
+    OrgVariableMeta,
+    evaluate_repo_config,
+    is_var_visible,
+)
 
 
 def ruleset(*checks, enforcement="active"):
@@ -19,7 +24,7 @@ def audit(*rulesets, enforced=True, workflow=True):
     return evaluate_repo_config(
         slug="example/project", visibility="public", archived=False, actions_enabled=True,
         has_risk_gate_workflow=workflow, has_enforced_policy=enforced, uses_ai_gateway=False,
-        repo_vars=frozenset({"RISK_GATE_OWNER", "GOVERNANCE_REVIEWERS_JSON"}), org_vars={},
+        repo_vars=frozenset(DEFAULT_REQUIRED_GOV_VARS), org_vars={},
         rulesets=list(rulesets), has_classic_branch_protection=False, pinned_shas=[], canonical_sha="",
     )
 
@@ -57,7 +62,7 @@ class RepoConfigAuditTests(unittest.TestCase):
         finding = evaluate_repo_config(
             slug="example/private-repo", visibility="private", archived=False, actions_enabled=True,
             has_risk_gate_workflow=True, has_enforced_policy=True, uses_ai_gateway=False,
-            repo_vars=frozenset({"RISK_GATE_OWNER", "GOVERNANCE_REVIEWERS_JSON"}), org_vars={},
+            repo_vars=frozenset(DEFAULT_REQUIRED_GOV_VARS), org_vars={},
             rulesets=[], has_classic_branch_protection=False, pinned_shas=[], canonical_sha="",
         )
         self.assertIsNotNone(finding)
@@ -202,6 +207,9 @@ class RepoConfigAuditTests(unittest.TestCase):
         joined = " | ".join(finding.issues)
         self.assertIn("GitHub Actions disabled", joined)
         self.assertIn("missing visible governance var RISK_GATE_OWNER", joined)
+        self.assertIn("missing visible governance var RISK_GATE_OWNER_ID", joined)
+        self.assertIn("missing visible governance var RISK_GATE_COORDINATOR", joined)
+        self.assertIn("missing visible governance var RISK_GATE_COORDINATOR_ID", joined)
         self.assertIn("missing visible governance var GOVERNANCE_REVIEWERS_JSON", joined)
         self.assertIn("missing visible AI_GATEWAY_URL", joined)
         self.assertIn("stale PrGovernance SHA", joined)
@@ -209,8 +217,7 @@ class RepoConfigAuditTests(unittest.TestCase):
 
     def test_clean_repo_returns_none(self) -> None:
         org_vars = {
-            "RISK_GATE_OWNER": OrgVariableMeta("RISK_GATE_OWNER", "all"),
-            "GOVERNANCE_REVIEWERS_JSON": OrgVariableMeta("GOVERNANCE_REVIEWERS_JSON", "all"),
+            **{name: OrgVariableMeta(name, "all") for name in DEFAULT_REQUIRED_GOV_VARS},
             "AI_GATEWAY_URL": OrgVariableMeta("AI_GATEWAY_URL", "all"),
         }
         finding = evaluate_repo_config(
