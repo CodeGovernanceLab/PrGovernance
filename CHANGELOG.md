@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v3.12.0
+
 - Changes to workflows and `.github/governance/` no longer always need the Owner where
   the Coordinator identity is configured: the Coordinator judges what the change does,
   and only its own `agent-approved` counts. A file named by itself in
