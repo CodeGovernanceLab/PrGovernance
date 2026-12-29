@@ -175,7 +175,7 @@ def collect_diff_metrics(
     cc_entries: list[tuple[str, str, int | None, int]] = []
     len_entries: list[tuple[str, str, int | None, int]] = []
     files_checked = 0
-    for status, rel in changed_files(repo, base_ref, head_ref):
+    for status, source, rel in changed_files(repo, base_ref, head_ref):
         if is_ignored_path(rel, code_exts={".py"}):
             continue
         head_bytes = _git_blob_bytes(repo, head_ref, rel)
@@ -189,11 +189,11 @@ def collect_diff_metrics(
         if status.startswith("A"):
             base_map = {}
         else:
-            base_bytes = _git_blob_bytes(repo, base_ref, rel)
+            base_bytes = _git_blob_bytes(repo, base_ref, source)
             if base_bytes is None:
                 base_map = {}
             else:
-                parsed_base = _parse_blob_metrics(base_bytes, rel, base_ref)
+                parsed_base = _parse_blob_metrics(base_bytes, source, base_ref)
                 if parsed_base is None:
                     # Skip diffing against an unparseable historical base blob.
                     continue
