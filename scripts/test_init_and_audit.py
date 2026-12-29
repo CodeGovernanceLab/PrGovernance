@@ -30,6 +30,8 @@ class InitRepoAndAuditTests(unittest.TestCase):
             self.assertEqual((target / "CLAUDE.md").read_text(encoding="utf-8"), "@AGENTS.md\n")
             wf = (target / ".github/workflows/risk-gate.yml").read_text(encoding="utf-8")
             self.assertIn("CodeGovernanceLab/PrGovernance/pr-governance@" + "a" * 40, wf)
+            # Each edit of the Coordinator state comment would otherwise start a billed job.
+            self.assertIn("!startsWith(github.event.comment.body || '', '<!-- agentops-state ')", wf)
             # PrGovernance#64 retires the scheduled nudge, so a new repository
             # must not get a review-request workflow.
             self.assertFalse((target / ".github/workflows/review-nudge.yml").exists())

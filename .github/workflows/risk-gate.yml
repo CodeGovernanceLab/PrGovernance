@@ -65,11 +65,13 @@ jobs:
     name: Evaluate PR governance
     needs: record_label
     # A skipped recorder is the normal case for every other event.
+    # The Coordinator edits its state comment many times per pull request; the gate never reads it.
     if: >-
       always() && needs.record_label.result != 'cancelled' &&
       (github.event_name != 'issue_comment' ||
        (github.event.issue.pull_request &&
-        (github.event.comment.user.type == 'Bot' ||
+        ((github.event.comment.user.type == 'Bot' &&
+          !startsWith(github.event.comment.body || '', '<!-- agentops-state ')) ||
          contains(github.event.comment.body || '', 'codex-review') ||
          contains(github.event.comment.body || '', 'ai-review-receipt'))))
     runs-on: ubuntu-latest
