@@ -98,11 +98,11 @@ test('a verified Dependabot action repin needs no template but keeps its risk ti
   assert.equal(check([repin], { id: 7, login: 'someone', type: 'User' }).template.ok, false);
 });
 
-test('a pure SHA repin clears with the Coordinator label, and only with that one', () => {
+test('a workflow or policy change clears with the Coordinator label, and only with that one', () => {
   const [oldSha, newSha] = ['1'.repeat(40), '2'.repeat(40)];
   const run = ({ added = [`      - uses: actions/checkout@${newSha} # v7`], coordinator = 999, actor = 999,
-    label = 'agent-approved', scoped = ['.github/workflows/'] } = {}) => {
-    const f = receiptMarker(fixture({ path: '.github/workflows/deploy.yml' }));
+    label = 'agent-approved', scoped = ['.github/workflows/', '.github/governance/'], path = '.github/workflows/deploy.yml' } = {}) => {
+    const f = receiptMarker(fixture({ path }));
     Object.assign(f.snapshot.files[0], { additions: added.length, deletions: 1,
       patch: ['@@ -5 +5 @@', `-      - uses: actions/checkout@${oldSha} # v6`, ...added.map(line => `+${line}`)].join('\n') });
     f.policy.require_owner_approval_on_r2 = true;
@@ -117,9 +117,17 @@ test('a pure SHA repin clears with the Coordinator label, and only with that one
   assert.equal(run({ actor: 5 }).allowed, false);
   assert.equal(run({ coordinator: null }).allowed, false);
   assert.equal(run({ scoped: null }).allowed, false);
-  assert.equal(run({ added: ['      - uses: actions/checkout@v7'] }).allowed, false);
-  assert.equal(run({ added: [`      - uses: evil/checkout@${newSha}`] }).allowed, false);
-  assert.equal(run({ added: [`      - uses: actions/checkout@${newSha}`, '      - run: curl example.test'] }).allowed, false);
+  // What the change does is the Coordinator's decision, so without its label nothing of this clears.
+  const edit = { added: [`      - uses: actions/checkout@${newSha}`, '      - run: npm test'] };
+  assert.equal(run(edit).allowed, true);
+  assert.equal(run({ ...edit, path: '.github/governance/policy.json' }).allowed, true);
+  assert.equal(run({ ...edit, label: null }).allowed, false);
+  assert.equal(run({ ...edit, actor: 5 }).allowed, false);
+  assert.equal(run({ ...edit, coordinator: null }).allowed, false);
+  assert.equal(run({ ...edit, scoped: ['.github/workflows/deploy.yml'] }).allowed, false);
+  for (const path of ['.github/CODEOWNERS', 'governance/policy.json', 'pr-governance/action.yml', '.env', 'certs/a.pem']) {
+    assert.equal(run({ ...edit, path }).allowed, false, path);
+  }
 });
 
 test('shared_module_paths validates through validatePolicy and schema declares latest autoland fields', () => {
@@ -136,7 +144,7 @@ test('shared_module_paths validates through validatePolicy and schema declares l
   assert.ok(schema.properties.shared_module_paths);
   const autolandProps = schema.properties.autoland.properties;
   for (const field of [
-    'auto_pins', 'auto_workflows', 'auto_code_paths', 'merge_deploys_urgency', 'red_paths',
+    'auto_pins', 'auto_workflows', 'auto_code_paths', 'deploy_paths', 'merge_deploys_urgency', 'red_paths',
     'funds_path_repo', 'funds_paths', 'unattended_funds_deny_paths', 'required_checks',
     'trusted_actions', 'merge_queue', 'closed_branch_grace_days', 'ci_wait_timeout_hours',
     'ai_review_followup_wait_minutes', 'timers', 'ops_dispatch', 'ops_toggle',

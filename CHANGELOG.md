@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Changes to workflows and `.github/governance/` no longer always need the Owner where
+  the Coordinator identity is configured: the Coordinator judges what the change does,
+  and only its own `agent-approved` counts. A file named by itself in
+  `owner_approval_paths` still needs `owner-approved`.
 - All policy tiers (`governance`, `strict`, `standard`, `relaxed`) now set
   `ai_review: "advisory"`, and `local/merge_gate.py` accepts
   `"ai_review": "advisory"` in `governance/policy.json` while keeping existing

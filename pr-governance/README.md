@@ -111,9 +111,11 @@ a head-bound clearing label (`owner-approved` or `agent-approved`) unless
     `.github/workflows/`, `.github/governance/`, `pr-governance/`, `governance/`,
     `CODEOWNERS`, non-example `.env*`, secret/IaC files (`.tf`, `.tfvars`,
     `.pem`, `.key`, `.p12`, `.pfx`), or added test-skip directives in test files.
-    Exception: when the Coordinator identity is configured, a workflow file whose only
-    change moves the same actions to new full commit SHAs clears with `agent-approved`.
-    The Coordinator checks that the actions are trusted and the commits exist.
+    Exception: when the Coordinator identity is configured, changes below
+    `.github/workflows/` and `.github/governance/` clear with its `agent-approved`. The
+    Coordinator judges the effect and gives that label only to a change without new
+    access, a deployment or a looser rule; anything else goes to the Owner. A file that
+    `owner_approval_paths` names by itself always needs the Owner.
   - All other R2 changes — including ordinary business code and funds-path code
     outside `owner_approval_paths` — clear with `agent-approved` after CI passes
     and do not require Owner approval at the risk gate.
