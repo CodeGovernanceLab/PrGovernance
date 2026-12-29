@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The file size and complexity ratchets compare a renamed file with the file it came
+  from. A move is no longer reported as a new large file; growth still is.
 - All policy tiers (`governance`, `strict`, `standard`, `relaxed`) now set
   `ai_review: "advisory"`, and `local/merge_gate.py` accepts
   `"ai_review": "advisory"` in `governance/policy.json` while keeping existing
