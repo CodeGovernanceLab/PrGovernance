@@ -32,8 +32,8 @@
     "QuantStrategyLab/QuantRuntimeSettings",
     "QuantStrategyLab/SchwabTokenAutoRefresher",
     "QuantStrategyLab/ShadowResearch",
-    "QuantStrategyLab/UsEquitySnapshotPipelines",
-    "QuantStrategyLab/UsEquityStrategies",
+    "QuantStrategyLab/QuantResearch",
+    "QuantStrategyLab/QuantStrategies",
     "QuantStrategyLab/quantstrategylab.github.io"
   ]
 }
