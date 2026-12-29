@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A pull request that adds an empty file is judged like any other. Before, it stopped
+  with `DIFF_EVIDENCE_INVALID`, because GitHub sends no diff for such a file.
+
 ## v3.12.0
 
 - Changes to workflows and `.github/governance/` no longer always need the Owner where

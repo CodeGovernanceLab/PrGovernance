@@ -2,6 +2,7 @@
 
 const gate = require('./gate.cjs');
 const { collectCarriedOwnerApproval, isBaseAncestor } = require('./carry_forward.cjs');
+const { verifiedEmptyFile } = require('./empty_file.cjs');
 
 // GitHub reports the status author without the bot suffix used in comment
 // payloads, so every identity comparison normalises it.
@@ -33,17 +34,6 @@ function failureReason(error) {
   if (FAILURE_REASONS.has(error?.message)) return FAILURE_REASONS.get(error.message);
   if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) return `API_HTTP_${error.status}`;
   return 'EVALUATION_ERROR';
-}
-
-// Git's object id for empty content is fixed, so a removed file whose blob is this id
-// provably held nothing. GitHub sends no hunk for it, only the mode and index lines.
-const EMPTY_BLOB_SHA = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
-
-function verifiedEmptyDeletion(file, lines) {
-  return file.status === 'removed' && file.previous_filename == null && file.patch == null
-    && file.additions === 0 && file.deletions === 0 && file.sha === EMPTY_BLOB_SHA
-    && lines.length === 3 && lines[1] === 'deleted file mode 100644'
-    && /^index e69de29[0-9a-f]{0,33}\.\.0{7,40}$/.test(lines[2]);
 }
 
 async function verifiedBinaryDeletion(github, repo, pr, file, lines) {
@@ -141,7 +131,7 @@ async function completePatches(github, repo, pr, files) {
     if (matches.length !== 1) throw invalid();
     const lines = matches[0].replace(/\n$/, '').split('\n');
     const start = lines.findIndex(line => /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line));
-    if (start < 0 && !verifiedEmptyDeletion(file, lines)
+    if (start < 0 && !verifiedEmptyFile(file, lines)
       && !await verifiedBinaryDeletion(github, repo, pr, file, lines)
       && !await verifiedBinaryChange(github, repo, pr, file, lines)) throw invalid();
     const patch = lines.slice(start < 0 ? 1 : start).join('\n');
