@@ -408,8 +408,8 @@ function classify(files, expected, policy, options = {}) {
     let fileOwnerRedline = paths.some(path => isCoreOwnerPath(path)
       || (scopedOwnerRules !== null && scopedOwnerRules.some(rule => matchesPath(path, rule))));
     if (fileOwnerRedline) fileTier = 'R2';
-    // The Coordinator checks the pinned commits, so only its own label may stand in for the Owner here.
-    if (policy.coordinator && isPinnedActionRepin(file)) fileOwnerRedline = false;
+    // The Coordinator judges what a workflow or policy change does, so only its own label may stand in for the Owner.
+    if (policy.coordinator && (isPinnedActionRepin(file) || paths.every(path => !scopedOwnerRules?.includes(path) && (isWorkflowPath(path) || path.startsWith('.github/governance/'))))) fileOwnerRedline = false;
     // Count actual hunk lines: missing or truncated patches cannot attest coverage.
     const patch = file.patch || '';
     const lines = patch.split('\n');
