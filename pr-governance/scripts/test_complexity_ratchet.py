@@ -10,6 +10,7 @@ from complexity_ratchet import (
     extract_function_metrics,
     main as complexity_main,
 )
+from file_size_ratchet import main as size_main
 
 
 class ComplexityRatchetTests(unittest.TestCase):
@@ -150,6 +151,29 @@ def route(cmd):
                 complexity_main(["--repo", str(repo), "--base-ref", base_sha, "--head-ref", head_sha, "--max-complexity", "5"]),
                 0,
             )
+
+    def test_a_renamed_file_is_compared_with_its_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def commit(name, extra=0):
+                body = "".join(f"    if x == {n}:\n        return {n}\n" for n in range(20 + extra))
+                (repo / name).write_text(f"def old_and_complex(x):\n{body}    return 0\n", encoding="utf-8")
+                user = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+                subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+                subprocess.run(["git", *user, "commit", "-m", name], cwd=repo, check=True, capture_output=True)
+
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            commit("before.py")
+            (repo / "before.py").unlink()
+            commit("after.py")
+            (repo / "after.py").unlink()
+            commit("grown.py", extra=1)
+            size, functions = ["--max-lines", "30"], ["--max-complexity", "15"]
+            moved = ["--repo", str(repo), "--base-ref", "HEAD~2", "--head-ref", "HEAD~1"]
+            grown = ["--repo", str(repo), "--base-ref", "HEAD~1", "--head-ref", "HEAD"]
+            self.assertEqual((size_main(moved + size), complexity_main(moved + functions)), (0, 0))
+            self.assertEqual((size_main(grown + size), complexity_main(grown + functions)), (1, 1))
 
     def test_evaluate_function_length_ratchet_rules(self):
         source = "def short_fn():\n    return 1\n\ndef four_line():\n    a = 1\n    b = 2\n    return a + b\n"

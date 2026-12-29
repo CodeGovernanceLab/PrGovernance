@@ -47,14 +47,15 @@ def git_blob_lines(repo: Path, ref: str, rel_path: str) -> int | None:
     return count_lines_in_bytes(proc.stdout)
 
 
-def changed_files(repo: Path, base_ref: str, head_ref: str) -> list[tuple[str, str]]:
+def changed_files(repo: Path, base_ref: str, head_ref: str) -> list[tuple[str, str, str]]:
+    """Return (status, base path, head path). A renamed file is compared with the file it came from."""
     proc = subprocess.run(
-        ["git", "-C", str(repo), "diff", "--name-status", f"{base_ref}...{head_ref}"],
+        ["git", "-C", str(repo), "diff", "--find-renames", "-l0", "--name-status", f"{base_ref}...{head_ref}"],
         capture_output=True,
         text=True,
         check=True,
     )
-    results: list[tuple[str, str]] = []
+    results: list[tuple[str, str, str]] = []
     for line in proc.stdout.splitlines():
         if not line.strip():
             continue
@@ -62,8 +63,7 @@ def changed_files(repo: Path, base_ref: str, head_ref: str) -> list[tuple[str, s
         status = parts[0]
         if status.startswith("D"):
             continue
-        rel = parts[-1]
-        results.append((status, rel))
+        results.append((status, parts[1], parts[-1]))
     return results
 
 
@@ -108,10 +108,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     entries: list[tuple[str, str, int | None, int]] = []
-    for status, rel in changed_files(args.repo, args.base_ref, args.head_ref):
+    for status, source, rel in changed_files(args.repo, args.base_ref, args.head_ref):
         if is_ignored_path(rel):
             continue
-        base_lines = None if status.startswith("A") else git_blob_lines(args.repo, args.base_ref, rel)
+        base_lines = None if status.startswith("A") else git_blob_lines(args.repo, args.base_ref, source)
         head_lines = git_blob_lines(args.repo, args.head_ref, rel)
         if head_lines is None:
             continue
