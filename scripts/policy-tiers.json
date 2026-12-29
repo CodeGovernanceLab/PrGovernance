@@ -65,8 +65,8 @@
     "QuantStrategyLab/QuantRuntimeSettings": "strict",
     "QuantStrategyLab/SchwabTokenAutoRefresher": "strict",
     "QuantStrategyLab/ShadowResearch": "standard",
-    "QuantStrategyLab/UsEquitySnapshotPipelines": "standard",
-    "QuantStrategyLab/UsEquityStrategies": "strict",
+    "QuantStrategyLab/QuantResearch": "standard",
+    "QuantStrategyLab/QuantStrategies": "strict",
     "QuantStrategyLab/quantstrategylab.github.io": "standard"
   }
 }
