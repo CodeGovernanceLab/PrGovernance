@@ -4,6 +4,9 @@
 
 - A pull request that adds an empty file is judged like any other. Before, it stopped
   with `DIFF_EVIDENCE_INVALID`, because GitHub sends no diff for such a file.
+- `local/merge_gate.py` uses the same rule for a moved base branch as the shared action:
+  a pull request has to be updated only when the base changed its files, a build
+  manifest or the gate itself. Before, every commit on the base branch blocked it.
 
 ## v3.12.0
 

@@ -41,11 +41,7 @@ VERDICT_MARKER = "governance-verdict:v1"
 # provider vouch for a job it never ran.
 ACTIONS_APP_ID = 15368
 ACTIONS_BOT = "github-actions[bot]"
-RECEIPT_MARKER_NAMES = (
-    "ai-review-receipt:v1",
-    "codex-review-receipt:v1",
-    "codex-review-state:v1",
-)
+RECEIPT_MARKER_NAMES = ("ai-review-receipt:v1", "codex-review-receipt:v1", "codex-review-state:v1")
 RECEIPT_MARKER_OPEN = re.compile(
     r"<!--\s*(ai-review-receipt:v1|codex-review-receipt:v1|codex-review-state:v1)"
     r"(?=\s|-->|$|[^A-Za-z0-9_.:-])"
@@ -107,6 +103,8 @@ STRUCTURAL_PATHS = (
     re.compile(r"\.(?:tf|tfvars)$"),
 )
 DEFAULT_MAX_T1_DIFF_LINES = 500
+DRIFT_NON_CODE = re.compile(r"^(?:\.github/workflows/|docs/)|(?:\.(?:md|txt|rst))$", re.IGNORECASE)
+BUILD_MANIFEST = re.compile(r"(?:^|/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|Podfile(?:\.lock)?|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|libs\.versions\.toml|pom\.xml|tsconfig(?:\.[A-Za-z0-9_.-]+)?\.json)$", re.IGNORECASE)
 PROSE_OR_FIXTURE_DIFF = re.compile(r"(?:\.(?:md|txt|rst)$|(?:^|/)fixtures(?:\/|$))", re.IGNORECASE)
 TEST_SOURCE_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|spec)(?:/|$)|(?:\.|_)(?:test|spec)\.[^/]+$", re.IGNORECASE)
 KEYWORD_PATHS = (
@@ -568,9 +566,7 @@ def unscanned_text(files: list[dict[str, Any]]) -> list[str]:
         # Pure deletions add no lines; renames and verified empty files have no diff.
         if file.get("status") == "removed" and _expect_nonneg_int(file.get("additions")) == 0:
             continue
-        if file.get("changes") == 0 and (
-            file.get("status") == "renamed" or file.get("_size") == 0
-        ):
+        if file.get("changes") == 0 and (file.get("status") == "renamed" or file.get("_size") == 0):
             continue
         missing.append(file.get("filename"))
     return missing
@@ -1352,6 +1348,23 @@ def head_contains_base(repo: str, base: str, head: str) -> tuple[bool, str]:
     return contains_base, base_head
 
 
+def base_drift_matters(repo: str, base_head: str, comparison: dict[str, Any] | None, files: list[Any]) -> bool:
+    """Same rule as `isBaseDriftRelevant` in pr-governance/scripts/gate.cjs; unclear evidence matters."""
+    fork = _expect_sha40(_dict_at(comparison or {}, "merge_base_commit").get("sha"))
+    drift = _expect_dict(request("GET", f"/repos/{repo}/compare/{fork}...{base_head}", allow=(404, 422)) if fork else None)
+    moved = _expect_list(drift.get("files")) if drift is not None and drift.get("status") == "ahead" else None
+    if not files or not moved or len(moved) >= 300 or any(_expect_dict(item) is None for item in moved):
+        return True
+    base_paths, own_paths = (
+        {str(item[key]) for item in group for key in ("filename", "previous_filename") if item.get(key)}
+        for group in (moved, files)
+    )
+    if base_paths & own_paths or "governance/merge_gate.py" in base_paths:
+        return True
+    has_code = any(not DRIFT_NON_CODE.search(path) for path in own_paths)
+    return has_code and any(BUILD_MANIFEST.search(path) for path in base_paths)
+
+
 def shared_head(repo: str, number: int, head: str) -> bool:
     return any(
         pull.get("number") != number and (pull.get("head") or {}).get("sha") == head
@@ -1415,9 +1428,7 @@ def checks_state(repo: str, sha: str) -> list[tuple[str, str, int | None]]:
 
 
 def required_contexts(policy: dict[str, Any], verified_dependabot: bool) -> list[str]:
-    names = policy.get(
-        "dependabot_required_checks" if verified_dependabot else "required_checks"
-    )
+    names = policy.get("dependabot_required_checks" if verified_dependabot else "required_checks")
     if not names:
         names = policy.get("required_checks")
     result: list[str] = []
@@ -1544,12 +1555,7 @@ def symlink_entries(
     if not checked:
         return [], True
     tree_obj = _expect_dict(
-        request(
-            "GET",
-            f"/repos/{repo}/git/trees/{head}",
-            params={"recursive": "1"},
-            allow=(404,),
-        )
+        request("GET", f"/repos/{repo}/git/trees/{head}", params={"recursive": "1"}, allow=(404,))
     )
     entries = _index_tree_entries(tree_obj.get("tree")) if tree_obj is not None else None
     if tree_obj is None or entries is None:
@@ -1751,7 +1757,7 @@ def _evaluate_diff_and_tree(
     reasons: list[str] = []
     if not valid_files or len(files) >= 300 or len(files) != pull.get("changed_files"):
         reasons.append("Changed-file list is incomplete; refuse to judge a partial diff")
-    if not contains_base:
+    if not contains_base and base_drift_matters(repo, base_head, comparison_obj, files):
         reasons.append("Base branch advanced since this head was built; update the branch first")
     if shared_head(repo, number, head):
         reasons.append("Another open pull request shares this head; verdicts would collide")
@@ -1912,8 +1918,8 @@ def _revalidate_with_policy(
     if policy.get("_sha256") != verdict.get("policy_sha256"):
         raise Refusal("Policy changed since the verdict; re-run the gate")
     verify_script(repo, policy_ref)
-    contains_base, base_head = head_contains_base(repo, verdict["base_ref"], verdict["head_sha"])
-    if not contains_base or base_head != verdict.get("base_sha"):
+    # Same head and same base as in the verdict, so its answer about the base still holds.
+    if head_contains_base(repo, verdict["base_ref"], verdict["head_sha"])[1] != verdict.get("base_sha"):
         raise Refusal("Base advanced since the verdict; re-run the gate")
     if shared_head(repo, verdict["pr"], verdict["head_sha"]):
         raise Refusal("Another open pull request now shares this head; re-run the gate")
@@ -1955,9 +1961,7 @@ def _revalidate_with_policy(
             raise Refusal(f"AI review is no longer valid: {note}; re-run the gate")
     if policy.get("require_checks", True) and verdict.get("required_checks"):
         required = verdict["required_checks"]
-        missing, unsettled, pending, failing = check_results(
-            repo, verdict["head_sha"], required
-        )
+        missing, unsettled, pending, failing = check_results(repo, verdict["head_sha"], required)
         if missing or unsettled or pending or failing:
             raise Refusal("CI evidence changed since the verdict; re-run the gate")
     return policy
@@ -2067,11 +2071,7 @@ def _commit_is_ancestor(
     if lowered == tip.lower() or (known_ancestors is not None and lowered in known_ancestors):
         return True
     comparison = _expect_dict(
-        request(
-            "GET",
-            f"/repos/{repo}/compare/{ancestor}...{tip}",
-            allow=(404, 422),
-        )
+        request("GET", f"/repos/{repo}/compare/{ancestor}...{tip}", allow=(404, 422))
     )
     if comparison is None:
         return False
