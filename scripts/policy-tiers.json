@@ -30,7 +30,6 @@
     }
   },
   "updated_by_hand": {
-    "Pigbibi/TelecomMonthlyClaim": "private repository that the train token cannot read",
     "QuantStrategyLab/QuantInternalOps": "private repository that the train token cannot read"
   },
   "repositories": {
@@ -50,12 +49,9 @@
     "Pigbibi/PushPlusSmsToTelegram": "relaxed",
     "Pigbibi/TelegramAgentBot": "relaxed",
     "Pigbibi/TelegramAutoSignBot": "relaxed",
-    "Pigbibi/TelecomMonthlyClaim": "relaxed",
     "QuantStrategyLab/.github": "standard",
     "QuantStrategyLab/CharlesSchwabPlatform": "strict",
     "QuantStrategyLab/FirstradePlatform": "strict",
-    "QuantStrategyLab/HkEquitySnapshotPipelines": "standard",
-    "QuantStrategyLab/HkEquityStrategies": "strict",
     "QuantStrategyLab/IBKRGatewayManager": "strict",
     "QuantStrategyLab/InteractiveBrokersPlatform": "strict",
     "QuantStrategyLab/LongBridgePlatform": "strict",
