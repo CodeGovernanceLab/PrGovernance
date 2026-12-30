@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v3.13.0
+
 - The shared Gitleaks rules find Interactive Brokers account numbers. New commits and
   published files with one are blocked. The scan of the complete history only counts
   them, because an old commit cannot be corrected without rewriting it.
