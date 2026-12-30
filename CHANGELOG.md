@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Git hooks run the leak guard of the machine when it is installed (AgentOps
+  `guards/`), so that every coding tool is checked, not only those with hooks of their own.
 - `governance.py vendor` also updates the hooks of a repository that tracks them. Nine
   private repositories still had the hooks of November, because it copied only the merge gate.
 - When a comment, label or review arrives while the gate runs, the gate reads the

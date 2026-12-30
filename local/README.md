@@ -52,6 +52,12 @@ This replaces the previous global hooks path. Without an installed policy
 snapshot the hooks protect `main` and `master`, enforce a 72-character header limit,
 and allow no path or value exceptions. Worktree policy files are ignored.
 
+When the shared guards of `CodeGovernanceLab/AgentOps` (`guards/install.py`) are
+installed on the machine, the hooks run their leak scan too: personal data, real cloud
+identifiers and addresses, in staged changes, commit messages and pushed commits. This
+covers every program that uses Git, also coding tools without hooks of their own.
+`AGENTOPS_GUARDS_DIR` names another directory. Without the guards nothing changes.
+
 Put Gitleaks 8.30.1 on the Git process's `PATH`. The push hook uses
 `pr-governance/scripts/secret_scan.py` and the accompanying organization
 `.gitleaks.toml`.
