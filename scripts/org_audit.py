@@ -8,10 +8,14 @@ import base64
 import json
 import re
 import subprocess
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import repo_catalog  # noqa: E402
 
 PIN_RE = re.compile(r"CodeGovernanceLab/PrGovernance/pr-governance@([0-9a-f]{40})")
 
@@ -20,6 +24,7 @@ PIN_RE = re.compile(r"CodeGovernanceLab/PrGovernance/pr-governance@([0-9a-f]{40}
 class RepoFinding:
     repo: str
     issues: tuple[str, ...]
+    private: bool = False
 
 
 def evaluate_repo_snapshot(
@@ -213,86 +218,108 @@ def _count_code_files_and_guardrail(paths: dict[str, int] | list[str]) -> tuple[
     return code_count, has_guardrail
 
 
+def _has_branch_protection(
+    slug: str, branch: str, runner: Callable[..., subprocess.CompletedProcess]
+) -> bool | None:
+    """Return None when the token cannot tell."""
+    bp_rc, bp = _gh_json_status(["api", f"repos/{slug}/branches/{branch}/protection"], runner)
+    if bp_rc == 0 and isinstance(bp, dict) and "required_status_checks" in bp:
+        return True
+    rs_rc, rules = _gh_json_status(["api", f"repos/{slug}/rules/branches/{branch}"], runner)
+    if rs_rc == 0 and isinstance(rules, list) and any(r.get("type") == "required_status_checks" for r in rules):
+        return True
+    return False if isinstance(bp, str) and "404" in bp else None
+
+
+def _secret_scanning(
+    slug: str, runner: Callable[..., subprocess.CompletedProcess]
+) -> tuple[bool | None, bool | None, tuple[str, ...]]:
+    """Return the state of scanning and push protection, None when unknown."""
+    rc, meta = _gh_json_status(["api", f"repos/{slug}"], runner)
+    if rc != 0:
+        return None, None, (f"repository metadata unreadable (rc={rc})",)
+    security = (meta.get("security_and_analysis") or {}) if isinstance(meta, dict) else {}
+
+    def enabled(key: str) -> bool | None:
+        return security[key].get("status") == "enabled" if isinstance(security.get(key), dict) else None
+
+    return enabled("secret_scanning"), enabled("secret_scanning_push_protection"), ()
+
+
+def _pinned_shas(slug: str, paths: dict[str, int], runner: Callable[..., subprocess.CompletedProcess]) -> list[str]:
+    pinned: list[str] = []
+    for name in ("risk-gate.yml", "gitleaks.yml", "engineering-governance.yml"):
+        path = f".github/workflows/{name}"
+        if path not in paths:
+            continue
+        raw = runner(["gh", "api", f"repos/{slug}/contents/{path}", "--jq", ".content"], capture_output=True, text=True, check=False)
+        if raw.returncode == 0 and raw.stdout.strip():
+            pinned.extend(PIN_RE.findall(base64.b64decode(raw.stdout.strip()).decode("utf-8", errors="ignore")))
+    return pinned
+
+
+def _audit_repository(
+    owner: str, item: dict, canonical_sha: str, runner: Callable[..., subprocess.CompletedProcess]
+) -> RepoFinding | None:
+    """Audit one active repository."""
+    private = repo_catalog.is_private(item)
+    name = item["name"]
+    slug = f"{owner}/{name}"
+    branch = (item.get("defaultBranchRef") or {}).get("name") or "main"
+    _, tree = _gh_json_status(["api", f"repos/{slug}/git/trees/{branch}?recursive=1"], runner)
+    entries = tree.get("tree", []) if isinstance(tree, dict) else []
+    paths = {e["path"]: int(e.get("size") or 0) for e in entries if e.get("type") == "blob"}
+
+    has_bp = _has_branch_protection(slug, branch, runner)
+    ss_enabled, pp_enabled, extra_issues = _secret_scanning(slug, runner)
+    pinned_shas = _pinned_shas(slug, paths, runner)
+    oversized = [(p, sz) for p, sz in paths.items() if p.endswith((".py", ".ts", ".js", ".vue", ".java")) and sz >= 40960]
+    code_file_count, has_arch_guardrail = _count_code_files_and_guardrail(paths)
+    schedule_issues = (*_scheduled_workflow_issues(slug, runner), *extra_issues)
+    high_alerts = _open_high_alerts(slug, runner)
+    finding = evaluate_repo_snapshot(
+        repo=slug,
+        archived=False,
+        visibility="private" if private else "public",
+        has_agents_md="AGENTS.md" in paths,
+        has_claude_md="CLAUDE.md" in paths,
+        has_branch_protection=has_bp,
+        pinned_shas=pinned_shas,
+        canonical_sha=canonical_sha,
+        oversized_files=oversized,
+        open_high_alerts=high_alerts,
+        schedule_issues=schedule_issues,
+        has_arch_guardrail=has_arch_guardrail,
+        code_file_count=code_file_count,
+        secret_scanning_enabled=ss_enabled,
+        push_protection_enabled=pp_enabled,
+        has_githooks=".githooks/pre-commit" in paths,
+        has_precommit=".pre-commit-config.yaml" in paths,
+    )
+    return replace(finding, private=private) if finding else None
+
+
 def audit_namespace(
     owner: str,
     canonical_sha: str,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    catalog: list[dict] | None = None,
+    check_archived: bool = False,
 ) -> list[RepoFinding]:
-    """Audit active public repositories in an owner/org namespace via gh CLI."""
-    rc, repos = _gh_json_status(
-        ["repo", "list", owner, "--limit", "100", "--json", "name,isArchived,visibility,defaultBranchRef"],
-        runner,
-    )
-    if rc != 0 or not isinstance(repos, list):
-        return []
-    findings: list[RepoFinding] = []
+    """Audit every active repository in an owner/org namespace via gh CLI."""
+    try:
+        repos = repo_catalog.list_repositories(owner, runner, catalog)
+    except repo_catalog.Unreadable as exc:
+        return [RepoFinding(owner, (str(exc),))]
+    findings: list[RepoFinding | None] = []
     for item in repos:
-        if item.get("isArchived") or str(item.get("visibility", "")).lower() != "public":
-            continue
-        name = item["name"]
-        slug = f"{owner}/{name}"
-        branch = (item.get("defaultBranchRef") or {}).get("name") or "main"
-        _, tree = _gh_json_status(["api", f"repos/{slug}/git/trees/{branch}?recursive=1"], runner)
-        entries = tree.get("tree", []) if isinstance(tree, dict) else []
-        paths = {e["path"]: int(e.get("size") or 0) for e in entries if e.get("type") == "blob"}
-
-        bp_rc, bp = _gh_json_status(["api", f"repos/{slug}/branches/{branch}/protection"], runner)
-        if bp_rc == 0 and isinstance(bp, dict) and "required_status_checks" in bp:
-            has_bp: bool | None = True
-        else:
-            rs_rc, rules = _gh_json_status(["api", f"repos/{slug}/rules/branches/{branch}"], runner)
-            if rs_rc == 0 and isinstance(rules, list) and any(r.get("type") == "required_status_checks" for r in rules):
-                has_bp = True
-            elif isinstance(bp, str) and "404" in bp:
-                has_bp = False
-            else:
-                has_bp = None
-
-        meta_rc, repo_meta = _gh_json_status(["api", f"repos/{slug}"], runner)
-        sec = (repo_meta.get("security_and_analysis") or {}) if (meta_rc == 0 and isinstance(repo_meta, dict)) else {}
-        ss_enabled: bool | None = None
-        pp_enabled: bool | None = None
-        extra_issues: list[str] = []
-        if meta_rc != 0:
-            extra_issues.append(f"repository metadata unreadable (rc={meta_rc})")
-        else:
-            if isinstance(sec.get("secret_scanning"), dict):
-                ss_enabled = sec["secret_scanning"].get("status") == "enabled"
-            if isinstance(sec.get("secret_scanning_push_protection"), dict):
-                pp_enabled = sec["secret_scanning_push_protection"].get("status") == "enabled"
-
-        pinned_shas: list[str] = []
-        for wf_path in (".github/workflows/risk-gate.yml", ".github/workflows/gitleaks.yml", ".github/workflows/engineering-governance.yml"):
-            if wf_path in paths:
-                raw = runner(["gh", "api", f"repos/{slug}/contents/{wf_path}", "--jq", ".content"], capture_output=True, text=True, check=False)
-                if raw.returncode == 0 and raw.stdout.strip():
-                    text = base64.b64decode(raw.stdout.strip()).decode("utf-8", errors="ignore")
-                    pinned_shas.extend(PIN_RE.findall(text))
-
-        oversized = [(p, sz) for p, sz in paths.items() if p.endswith((".py", ".ts", ".js", ".vue", ".java")) and sz >= 40960]
-        code_file_count, has_arch_guardrail = _count_code_files_and_guardrail(paths)
-        schedule_issues = (*_scheduled_workflow_issues(slug, runner), *extra_issues)
-        high_alerts = _open_high_alerts(slug, runner)
-        finding = evaluate_repo_snapshot(
-            repo=slug,
-            archived=False,
-            visibility="public",
-            has_agents_md="AGENTS.md" in paths,
-            has_claude_md="CLAUDE.md" in paths,
-            has_branch_protection=has_bp,
-            pinned_shas=pinned_shas,
-            canonical_sha=canonical_sha,
-            oversized_files=oversized,
-            open_high_alerts=high_alerts,
-            schedule_issues=schedule_issues,
-            has_arch_guardrail=has_arch_guardrail,
-            code_file_count=code_file_count,
-            secret_scanning_enabled=ss_enabled,
-            push_protection_enabled=pp_enabled,
-        )
-        if finding:
-            findings.append(finding)
-    return findings
+        if not item.get("isArchived"):
+            findings.append(_audit_repository(owner, item, canonical_sha, runner))
+        elif check_archived:
+            slug = f"{owner}/{item['name']}"
+            left = repo_catalog.leftover_credentials(slug, runner)
+            findings.append(RepoFinding(slug, left, repo_catalog.is_private(item)) if left else None)
+    return [f for f in findings if f]
 
 
 def audit_private_dir(root: Path) -> list[RepoFinding]:
@@ -374,7 +401,7 @@ def evaluate_org_installations(
     *,
     readonly_actions_apps: frozenset[str] = _READONLY_ACTIONS_APPS,
     allowed_all_repo_write_slugs: frozenset[str] = frozenset(
-        {"agentops-builder", "agentops-coordinator", "agentops-ci", "chatgpt-codex-connector"}
+        {"agentops-builder", "agentops-coordinator", "agentops-ci"}
     ),
 ) -> list[RepoFinding]:
     """Audit organization GitHub App installations for least-privilege drift."""
@@ -411,6 +438,15 @@ def audit_org_installations(
     return evaluate_org_installations(org, list(payload.get("installations") or []))
 
 
+def _print_findings(findings: list[RepoFinding]) -> None:
+    hidden = [f for f in findings if f.private and repo_catalog.hide_private()]
+    for f in findings:
+        if f not in hidden:
+            print(f"- {f.repo}: {'; '.join(f.issues)}")
+    if hidden:
+        print(f"- private repositories with findings: {len(hidden)} (names are shown only outside GitHub Actions)")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Weekly centralized governance drift audit.")
     parser.add_argument(
@@ -423,11 +459,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-tools", action="store_true", help="Run installed local static tools (jscpd/vulture/knip) on --private-dir repos")
     parser.add_argument("--audit-apps", action="store_true", help="Audit organization GitHub App installations for least-privilege drift")
     parser.add_argument("--fail-on-findings", action="store_true", help="Exit non-zero when any governance drift finding is detected")
+    parser.add_argument("--catalog", type=Path, default=None, help="JSON file written by `agentops-builder catalog`")
+    parser.add_argument("--check-archived", action="store_true", help="Report secrets left in archived repositories (needs an admin token)")
     args = parser.parse_args(argv)
 
+    catalog = repo_catalog.load_catalog(args.catalog) if args.catalog else None
     all_findings: list[RepoFinding] = []
     for owner in args.owners:
-        all_findings.extend(audit_namespace(owner, args.canonical_sha))
+        all_findings.extend(audit_namespace(owner, args.canonical_sha, catalog=catalog, check_archived=args.check_archived))
         if args.audit_apps:
             all_findings.extend(audit_org_installations(owner))
     if args.private_dir is not None:
@@ -438,8 +477,7 @@ def main(argv: list[str] | None = None) -> int:
                     summary = run_local_tool_audit(child)
                     print(f"[tools] {child.name}: {json.dumps(summary, ensure_ascii=False)}")
 
-    for f in all_findings:
-        print(f"- {f.repo}: {'; '.join(f.issues)}")
+    _print_findings(all_findings)
     print(f"Total repos with findings: {len(all_findings)}")
     return 1 if (args.fail_on_findings and all_findings) else 0
 

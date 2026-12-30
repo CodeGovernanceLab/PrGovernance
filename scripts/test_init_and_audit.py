@@ -317,7 +317,7 @@ class InitRepoAndAuditTests(unittest.TestCase):
             self.assertEqual(org_audit.main(["--owners", "o", "--canonical-sha", sha, "--fail-on-findings"]), 1)
 
         seen_owners: list[str] = []
-        with mock.patch.object(org_audit, "audit_namespace", side_effect=lambda owner, _sha: seen_owners.append(owner) or []):
+        with mock.patch.object(org_audit, "audit_namespace", side_effect=lambda owner, _sha, **_kw: seen_owners.append(owner) or []):
             self.assertEqual(org_audit.main(["--canonical-sha", sha]), 0)
         self.assertEqual(
             seen_owners,

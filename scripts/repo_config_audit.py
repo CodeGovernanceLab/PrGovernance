@@ -25,8 +25,13 @@ import fnmatch
 import json
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import repo_catalog  # noqa: E402
 
 PIN_RE = re.compile(r"CodeGovernanceLab/PrGovernance/pr-governance@([0-9a-f]{40})")
 GATEWAY_REF_RE = re.compile(r"(CodeGovernanceLab/AiTaskService/\.github/actions/gateway-token|\bAI_GATEWAY_URL\b)")
@@ -377,24 +382,23 @@ def audit_owner_configs(
     owner: str,
     *,
     canonical_sha: str,
-    include_private: bool = False,
+    include_private: bool = True,
+    catalog: list[dict] | None = None,
     max_workers: int = 8,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> list[ConfigFinding]:
     """Audit all active repositories in an owner/org namespace."""
-    rc, repos = _gh_json(
-        ["repo", "list", owner, "--limit", "100", "--json", "name,isArchived,visibility,defaultBranchRef"],
-        runner,
-    )
-    if rc != 0 or not isinstance(repos, list):
-        return []
+    try:
+        repos = repo_catalog.list_repositories(owner, runner, catalog)
+    except repo_catalog.Unreadable as exc:
+        return [ConfigFinding(owner, "unknown", (str(exc),))]
     org_vars = _fetch_org_vars(owner, runner)
     gateway_repos = _fetch_gateway_repos(owner, runner)
     targets = [
         item
         for item in repos
         if not item.get("isArchived")
-        and (include_private or str(item.get("visibility") or "public").lower() != "private")
+        and (include_private or not repo_catalog.is_private(item))
     ]
     findings: list[ConfigFinding] = []
     with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
@@ -422,16 +426,21 @@ def main(argv: list[str] | None = None) -> int:
         default=["CodeGovernanceLab", "QuantStrategyLab", "Pigbibi", "PigbibiGovOps", "GdeiAssistant"],
     )
     parser.add_argument("--canonical-sha", default="", help="Expected 40-char PrGovernance SHA")
-    parser.add_argument("--include-private", action="store_true", help="Include private repositories (use only in private logs/local runs)")
+    parser.add_argument("--public-only", action="store_true", help="Leave out private repositories")
+    parser.add_argument("--catalog", type=Path, default=None, help="JSON file written by `agentops-builder catalog`")
     parser.add_argument("--fail-on-findings", action="store_true", help="Exit non-zero when any finding is detected")
     args = parser.parse_args(argv)
 
+    catalog = repo_catalog.load_catalog(args.catalog) if args.catalog else None
     all_findings: list[ConfigFinding] = []
     for owner in args.owners:
         all_findings.extend(
-            audit_owner_configs(owner, canonical_sha=args.canonical_sha, include_private=args.include_private)
+            audit_owner_configs(owner, canonical_sha=args.canonical_sha, include_private=not args.public_only, catalog=catalog)
         )
     for f in all_findings:
+        if f.visibility not in ("public", "unknown") and repo_catalog.hide_private():
+            print("- [private] a private repository has findings (its name is shown only outside GitHub Actions)")
+            continue
         print(f"- [{f.visibility}] {f.repo}: {'; '.join(f.issues)}")
     print(f"Total repos with config findings: {len(all_findings)}")
     return 1 if (args.fail_on_findings and all_findings) else 0
