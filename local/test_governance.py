@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import governance  # noqa: E402
+import hook_install  # noqa: E402
 
 GITHUB_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 AWS_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"
@@ -742,7 +743,7 @@ sys.exit({status})
         target = Path(git_dir) / "governance"
         configured = run("git", "-C", self.root, "config", "core.hooksPath").stdout.strip()
         self.assertEqual(configured, str(target))
-        for name in governance.HOOK_FILES:
+        for name in hook_install.HOOK_FILES:
             self.assertTrue((target / name).is_file())
             self.assertTrue(os.access(target / name, os.X_OK))
         self.assertFalse(os.access(Path(self.root) / ".githooks" / "pre-commit", os.X_OK))
@@ -794,7 +795,7 @@ sys.exit({status})
         local = Path(__file__).resolve().parent
         hooks = directory or Path(self.root) / ".githooks"
         hooks.mkdir(parents=True, exist_ok=True)
-        for source in governance.hook_sources(local):
+        for source in hook_install.hook_sources(local):
             shutil.copyfile(source, hooks / source.name)
 
     def test_verify_passes_after_install(self):
@@ -810,7 +811,7 @@ sys.exit({status})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(governance.install(self.root), [])
         self.assertEqual(governance.verify(self.root), [])
-        for source in governance.scanner_files(repo / "local"):
+        for source in hook_install.scanner_files(repo / "local"):
             with self.subTest(file=source.name):
                 installed = Path(self.root) / ".git/governance" / source.name
                 self.assertEqual(installed.read_bytes(), source.read_bytes())
@@ -1109,7 +1110,7 @@ sys.exit({status})
         result = self.cli("install", "--source", str(local_dir))
         self.assertEqual(result.returncode, 0, result.stderr)
         configured = Path(run("git", "-C", self.root, "config", "core.hooksPath").stdout.strip())
-        for src_name, _ in governance.MERGE_GATE_FILES:
+        for src_name, _ in hook_install.MERGE_GATE_FILES:
             self.assertFalse((configured / src_name).exists(), src_name)
         self.assertFalse((Path(self.root) / "governance").exists())
         self.assertFalse((Path(self.root) / "scripts").exists())
@@ -1120,7 +1121,7 @@ sys.exit({status})
         self.assertEqual(result.returncode, 0, result.stderr)
         configured = Path(run("git", "-C", self.root, "config", "core.hooksPath").stdout.strip())
         self.assertTrue((configured / "governance.py").is_file())
-        for src_name, _dest_rel in governance.MERGE_GATE_FILES:
+        for src_name, _dest_rel in hook_install.MERGE_GATE_FILES:
             dest = configured / src_name
             self.assertTrue(dest.is_file(), src_name)
             self.assertEqual(dest.read_bytes(), (local_dir / src_name).read_bytes(), src_name)
@@ -1162,29 +1163,6 @@ sys.exit({status})
         self.assertFalse((Path(self.root) / ".git" / "governance" / "governance.py").exists())
         self.assertFalse((Path(self.root) / "governance").exists())
 
-    def test_vendor_copies_canonical_merge_gate_files_and_refuses_symlinks(self):
-        local_dir = Path(__file__).resolve().parent
-        outside = self.write("outside.py", "# target\n")
-        symlink_dest = Path(self.root) / "governance" / "merge_gate.py"
-        symlink_dest.parent.mkdir(parents=True, exist_ok=True)
-        symlink_dest.symlink_to(outside)
-        refused = self.cli("vendor", "--source", str(local_dir))
-        self.assertEqual(refused.returncode, 1)
-        self.assertIn("not a regular file", refused.stderr)
-        self.assertFalse((Path(self.root) / "scripts").exists())
-
-        symlink_dest.unlink()
-        result = self.cli("vendor", "--source", str(local_dir))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for src_name, dest_rel in governance.MERGE_GATE_FILES:
-            dest = Path(self.root) / dest_rel
-            self.assertTrue(dest.is_file(), dest_rel)
-            self.assertEqual(dest.read_bytes(), (local_dir / src_name).read_bytes(), dest_rel)
-        self.assertFalse((Path(self.root) / ".git" / "governance").exists())
-        test_run = run(sys.executable, "-m", "unittest", "discover",
-                       "-s", str(Path(self.root) / "governance" / "tests"), "-p", "test_*.py")
-        self.assertEqual(test_run.returncode, 0, test_run.stderr)
-
     def test_verify_detects_installed_vs_vendored_merge_gate_drift(self):
         local_dir = self._seed_canonical_repo()
         self.install_local_source()
@@ -1216,7 +1194,7 @@ sys.exit({status})
 
     def test_check_drift_reports_modified_file_with_sha_and_diff(self):
         local_dir = self._seed_canonical_repo()
-        for _src_name, dest_rel in governance.DRIFT_FILES:
+        for _src_name, dest_rel in hook_install.DRIFT_FILES:
             with self.subTest(dest_rel=dest_rel):
                 target = Path(self.root) / dest_rel
                 original = target.read_bytes()

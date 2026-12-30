@@ -181,7 +181,7 @@ def scaffold_repo(
         created += _scaffold_public_gate(target_dir, gov_root, pr_governance_sha)
     else:
         local_dir = gov_root / "local"
-        for hook in ("commit-msg", "pre-commit", "pre-push", "governance.py"):
+        for hook in ("commit-msg", "pre-commit", "pre-push", "governance.py", "hook_install.py"):
             src = local_dir / hook
             dst = target_dir / ".githooks" / hook
             if src.exists() and not dst.exists():

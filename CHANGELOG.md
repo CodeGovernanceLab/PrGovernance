@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `governance.py` is split: the checks stay, installing, copying and comparing moved to
+  `hook_install.py`. The commands and results are the same. Private repositories that keep
+  a copy of the hooks refuse files over 600 lines, and the old file had 796.
+
 ## v3.14.0
 
 - The Git hooks run the leak guard of the machine when it is installed (AgentOps
