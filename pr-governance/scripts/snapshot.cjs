@@ -56,7 +56,7 @@ async function stableSnapshot(options, first) {
     if (current.pr.head.sha !== head) throw new Error('Head changed during evaluation');
     const { data: branch } = await github.rest.repos.getBranch({ ...context.repo, branch: defaultBranch });
     if (branch.commit?.sha !== policyCommit) throw new Error('Trusted base changed during evaluation');
-    if (current.pr.base.sha !== first.pr.base.sha) throw new Error('Pull request base changed during evaluation');
+    if (current.pr.base.sha !== first.pr.base.sha || current.pr.base.ref !== first.pr.base.ref) throw new Error('Pull request base changed during evaluation');
     if (snapshotVersion(previous) === snapshotVersion(current)) return { previous, current };
     previous = current;
   }

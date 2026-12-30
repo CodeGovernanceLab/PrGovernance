@@ -21,6 +21,7 @@ function concurrently(change, always = false) {
 const MOVED = [
   ['head', (f, m) => { m.state.pull.head = { sha: 'e'.repeat(40) }; }],
   ['base', (f, m) => { m.state.pull.base = { ...m.state.pull.base, sha: 'e'.repeat(40) }; }],
+  ['target branch', (f, m) => { m.state.pull.base = { ...m.state.pull.base, ref: 'release' }; }],
   ['policy', (f, m) => { m.state.branch = 'f'.repeat(40); }],
 ];
 const EVIDENCE = [
