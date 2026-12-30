@@ -3,6 +3,7 @@
 const gate = require('./gate.cjs');
 const { collectCarriedOwnerApproval, isBaseAncestor } = require('./carry_forward.cjs');
 const { verifiedEmptyFile } = require('./empty_file.cjs');
+const { snapshotVersion, stableSnapshot } = require('./snapshot.cjs');
 
 // GitHub reports the status author without the bot suffix used in comment
 // payloads, so every identity comparison normalises it.
@@ -311,47 +312,6 @@ async function collect(github, context, number, policyCommit) {
   };
 }
 
-function snapshotVersion(snapshot) {
-  // Only security-relevant fields: mergeability, reactions and other churn must
-  // not invalidate an evaluation, while comment edits still do through the
-  // timestamp (bodies are never part of a digest).
-  const pr = snapshot.pr;
-  return gate.digest({
-    repository: snapshot.repository,
-    policy_commit: snapshot.policyCommit,
-    pr: {
-      state: pr.state,
-      number: pr.number,
-      body: pr.body,
-      head: pr.head?.sha,
-      base: pr.base?.sha,
-      base_ref: pr.base?.ref,
-      base_repo: pr.base?.repo?.id ?? null,
-      labels: (pr.labels || []).map(label => label.name).sort(),
-      author: { id: pr.user?.id ?? null, login: pr.user?.login ?? null },
-      changed_files: pr.changed_files,
-      commits: pr.commits,
-    },
-    files: snapshot.files,
-    commits: (snapshot.commits || []).map(commit => ({
-      author: commit.author?.login ?? null,
-      committer: commit.committer?.login ?? null,
-      verified: commit.commit?.verification?.verified === true,
-      parents: Array.isArray(commit.parents) ? commit.parents.length : 0,
-    })),
-    comments: (snapshot.comments || []).map(gate.stableComment),
-    threads: (snapshot.threads || []).map(gate.stableThread),
-    timeline: (snapshot.timeline || []).map(event => ({ id: event.id, event: event.event,
-      label: event.label?.name ?? null, actor: event.actor?.id ?? null })),
-    clearing: (snapshot.statuses || []).filter(status => status.context === 'clearing-label')
-      .map(status => ({ context: status.context, state: status.state, description: status.description }))
-      .sort((left, right) => (left.description < right.description ? -1 : 1)),
-    carried_owner_approval: snapshot.carriedOwnerApproval || null,
-    dependabot_base_merges: snapshot.dependabotBaseMerges || null,
-    dependabot_policy: snapshot.dependabotPolicy,
-  });
-}
-
 // The `labeled` payload is the only authenticated record of which head a
 // clearing label was added to, and the payload carries no event id. Matching the
 // addition's own timestamp against the timeline names that exact addition, so a
@@ -508,20 +468,15 @@ async function evaluateOne(options) {
       }
       core?.info?.(`PR #${number}: base ${before.pr.base.sha.slice(0, 7)} is behind ${policyCommit.slice(0, 7)} on unrelated paths; preserving review evaluation`);
     }
-    const result = gate.evaluate(before, policy, policySha, now);
-    const after = await collect(github, context, number, policyCommit);
-    if (after.pr.head.sha !== head) throw new Error('Head changed during evaluation');
-    history = after.statuses;
-    const { data: branch } = await github.rest.repos.getBranch({ ...repo, branch: defaultBranch });
-    if (branch.commit?.sha !== policyCommit) throw new Error('Trusted base changed during evaluation');
-    if (after.pr.base.sha !== before.pr.base.sha) throw new Error('Pull request base changed during evaluation');
-    if (snapshotVersion(before) !== snapshotVersion(after)) throw new Error('Evidence changed during evaluation');
+    const after = await stableSnapshot({ collect, github, context, number, policyCommit, defaultBranch, head,
+      onRead: read => { history = read.statuses; } }, before);
+    const result = gate.evaluate(after.previous, policy, policySha, now);
     if (await sharedHead()) {
       await publish(collisionEntries());
       throw found('Another open pull request shares this head; statuses would collide', 'SHARED_HEAD');
     }
     // Expiry can cross during the readback; never publish a stale decision.
-    const final = gate.evaluate(after, policy, policySha, now);
+    const final = gate.evaluate(after.current, policy, policySha, now);
     if (gate.digest(final) !== gate.digest(result)) throw new Error('Decision changed during evaluation');
     await publish(final.statuses);
     return { number, allowed: final.allowed, reason: final.reason, tier: final.tier, summary: final };

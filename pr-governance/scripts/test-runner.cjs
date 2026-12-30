@@ -5,107 +5,9 @@ const assert = require('node:assert/strict');
 const gate = require('./gate.cjs');
 const runner = require('./runner.cjs');
 const { fixture, receiptMarker, labelEvent, clearRecord, HEAD, BASE, POLICY_SHA, NOW } = require('./fixtures.cjs');
+const { mock, runMock } = require('./runner-mock.cjs');
 
 const POLICY = fixture().policy;
-
-function mock(f, options = {}) {
-  const statuses = [];
-  const failures = [];
-  const warnings = [];
-  const infos = [];
-  const calls = [];
-  const summary = [];
-  const state = {
-    pull: structuredClone(f.snapshot.pr),
-    files: f.snapshot.files,
-    commits: f.snapshot.commits,
-    comments: f.snapshot.comments,
-    timeline: f.snapshot.timeline,
-    statuses: f.snapshot.statuses,
-    threads: f.snapshot.threads,
-    open: options.open || [{ number: f.snapshot.pr.number, head: { sha: f.snapshot.pr.head.sha } }],
-    branch: options.branch || BASE,
-    dependabotPolicy: options.dependabotPolicy ?? f.snapshot.dependabotPolicy,
-  };
-  const rest = {
-    pulls: {
-      get: async () => ({ data: structuredClone(state.pull) }),
-      list: async () => state.open,
-      listFiles: async () => state.files,
-      listCommits: async () => state.commits,
-    },
-    issues: {
-      listComments: async () => state.comments,
-      listEvents: async () => state.timeline,
-    },
-    repos: {
-      listCommitStatusesForRef: async () => state.statuses,
-      getBranch: async () => ({ data: { commit: { sha: state.branch } } }),
-      getContent: async ({ path, ref }) => {
-        calls.push({ method: 'getContent', params: { path, ref } });
-        if (path !== runner.DEPENDABOT_POLICY_PATH) {
-          return Promise.reject(Object.assign(new Error('Not Found'), { status: 404 }));
-        }
-        if (!state.dependabotPolicy) {
-          return Promise.reject(Object.assign(new Error('Not Found'), { status: 404 }));
-        }
-        return { data: { type: 'file', encoding: 'base64',
-          content: Buffer.from(JSON.stringify(state.dependabotPolicy)).toString('base64') } };
-      },
-      createCommitStatus: async input => {
-        const data = { ...input, creator: { id: 41898282, login: 'github-actions[bot]' } };
-        statuses.push(data);
-        state.statuses.unshift(data);
-        return { data };
-      },
-    },
-  };
-  const names = new Map([[rest.pulls.list, 'pulls'], [rest.pulls.listFiles, 'files'],
-    [rest.pulls.listCommits, 'commits'], [rest.issues.listComments, 'comments'],
-    [rest.issues.listEvents, 'events'], [rest.repos.listCommitStatusesForRef, 'statuses']]);
-  const github = {
-    rest,
-    paginate: async (method, params) => {
-      const name = names.get(method) || 'unknown';
-      calls.push({ method: name, params });
-      if (name === 'pulls') return structuredClone(state.open);
-      if (name === 'files') return structuredClone(state.files);
-      if (name === 'commits') return structuredClone(state.commits);
-      if (name === 'comments') return structuredClone(state.comments);
-      if (name === 'events') return structuredClone(state.timeline);
-      if (name === 'statuses') return structuredClone(state.statuses);
-      throw new Error(`Unexpected paginate: ${name}`);
-    },
-    graphql: async () => ({
-      repository: { pullRequest: { reviewThreads: {
-        nodes: structuredClone(state.threads), pageInfo: { hasNextPage: false, endCursor: null },
-      } } },
-    }),
-  };
-  const core = {
-    setFailed: message => failures.push(message),
-    warning: message => warnings.push(message),
-    info: message => infos.push(message),
-    summary: {
-      addHeading: text => { summary.push(text); return core.summary; },
-      addCodeBlock: text => { summary.push(text); return core.summary; },
-      addRaw: text => { summary.push(text); return core.summary; },
-      write: async () => {},
-    },
-  };
-  const context = {
-    repo: { owner: 'example-org', repo: 'example-repo' },
-    eventName: options.eventName || 'pull_request_target',
-    payload: options.payload || { action: 'opened', pull_request: { number: f.snapshot.pr.number } },
-    ref: options.ref || `refs/heads/${options.branch || 'main'}`,
-    serverUrl: 'https://github.example',
-    runId: 123,
-  };
-  return { github, context, core, statuses, failures, warnings, infos, calls, summary, state };
-}
-
-const runMock = (m, overrides = {}) => runner.run({ github: m.github, context: m.context, core: m.core,
-  policy: POLICY, policySha: POLICY_SHA, policyCommit: BASE, defaultBranch: 'main', now: NOW, ...overrides });
 
 const states = m => m.statuses.map(status => [status.context, status.state]);
 
@@ -492,31 +394,6 @@ test('an exhausted context reports failure and never claims publication', async 
 
 // ------------------------------------------------------------- integrity ---
 
-for (const field of ['head', 'base', 'body', 'evidence', 'thread', 'labels', 'policy']) {
-  test(`a concurrent ${field} change during evaluation publishes only errors`, async () => {
-    const f = receiptMarker(fixture());
-    const m = mock(f);
-    let reads = 0;
-    const get = m.github.rest.pulls.get;
-    m.github.rest.pulls.get = async () => {
-      if (++reads === 3) {
-        if (field === 'head') m.state.pull.head = { sha: 'e'.repeat(40) };
-        if (field === 'base') m.state.pull.base = { ...m.state.pull.base, sha: 'e'.repeat(40) };
-        if (field === 'body') m.state.pull.body = 'changed during evaluation';
-        if (field === 'evidence') f.snapshot.comments[0].updated_at = new Date((NOW + 30) * 1000).toISOString();
-        if (field === 'thread') f.snapshot.threads.push({ id: 'PRRT_late', isResolved: false, author: { login: 'chatgpt-codex-connector' } });
-        if (field === 'labels') m.state.pull.labels = [{ name: 'owner-approved' }];
-        if (field === 'policy') m.state.branch = 'f'.repeat(40);
-      }
-      return get();
-    };
-    await runMock(m);
-    assert.ok(m.statuses.some(status => status.state === 'error'), 'an error status must be published');
-    assert.ok(m.statuses.every(status => status.state !== 'success'), 'no success may be published');
-    assert.equal(m.failures.length, 1);
-  });
-}
-
 test('an unavailable API publishes errors and never a success', async () => {
   const m = mock(fixture());
   m.github.paginate = async () => { throw new Error('API unavailable'); };
@@ -845,10 +722,20 @@ test('complete REST patches need no compare request', async () => {
   assert.equal(m.failures.length, 0);
 });
 
-test('a complete diff that changes between snapshots cannot publish success', async () => {
+test('evidence that changes once is read again and judged in its new form', async () => {
   const { m, diff } = missingPatch();
   let reads = 0;
   m.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: ++reads === 1 ? diff : diff.replace('+after', '+other') });
+  const result = await runMock(m);
+  assert.equal(reads, 3);
+  assert.equal(result.failures.length, 0);
+  assert.ok(m.statuses.length === 3 && m.statuses.every(status => status.state === 'success'));
+});
+
+test('evidence that never stays the same cannot publish success', async () => {
+  const { m, diff } = missingPatch();
+  let reads = 0;
+  m.github.rest.repos.compareCommitsWithBasehead = async () => ({ data: diff.replace('+after', `+other${++reads}`) });
   const result = await runMock(m);
   assert.ok(m.statuses.length === 3 && m.statuses.every(status => status.state === 'error'));
   assert.equal(result.failures[0].message, 'EVIDENCE_CHANGED');

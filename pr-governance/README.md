@@ -205,6 +205,7 @@ organization community-health files.
 | `scripts/gate.cjs` | classification, evidence and verdict |
 | `scripts/carry_forward.cjs` | same-diff carry-forward for `owner-approved` |
 | `scripts/runner.cjs` | collection, status publication, label recording |
+| `scripts/snapshot.cjs` | compares two reads of the evidence and reads again until they agree |
 | `scripts/main.cjs` | trusted policy loading and mode dispatch |
 | `scripts/nudge.cjs` | optional review request comment per head |
 | `scripts/secret_scan.py` | range, history baseline and artifact scans |
