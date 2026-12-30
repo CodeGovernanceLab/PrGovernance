@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `org_audit.py` and `repo_config_audit.py` read private repositories by default and
+  report an owner whose repositories cannot be listed instead of skipping it. In GitHub
+  Actions, private repositories appear only as a number. `--catalog` takes the list of
+  `agentops-builder catalog`, `--check-archived` reports secrets left in archived
+  repositories, and `--public-only` replaces `--include-private`.
 - The retired repositories `Pigbibi/TelecomMonthlyClaim`, `HkEquityStrategies` and
   `HkEquitySnapshotPipelines` are no longer in the managed lists.
 - A pull request that adds an empty file is judged like any other. Before, it stopped
