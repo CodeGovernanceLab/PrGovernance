@@ -36,6 +36,13 @@ DEFAULT_CONFIG = {
     "allow_values": [],
 }
 
+CREDENTIAL_ASSIGNMENT = (
+    r"(?i)(?<![A-Za-z0-9_])[\"']?[A-Za-z0-9_.-]*"
+    r"(?:api[_-]?key|secret|token|password|passwd)"
+    r"(?:[_-]?(?:access[_-]?key|key[_-]?base|value|hash|token|secret))*"
+    r"[\"']?\s*[:=]\s*"
+)
+QUOTED_VALUE = r"(?P<value>(?:\\.|(?!(?P=q))[^\\\n]){16,})(?P=q)(?![A-Za-z0-9_])"
 SECRET_RULES = [
     ("private-key", re.compile(
         r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----")),
@@ -44,23 +51,11 @@ SECRET_RULES = [
     ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("slack-token", re.compile(
         r"\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})")),
-    ("credential-assignment", re.compile(
-        r"(?i)(?<![A-Za-z0-9_])[\"']?[A-Za-z0-9_.-]*"
-        r"(?:api[_-]?key|secret|token|password|passwd)"
-        r"(?:[_-]?(?:access[_-]?key|key[_-]?base|value|hash|token|secret))*"
-        r"[\"']?\s*[:=]\s*(?P<q>['\"]{3})"
-        r"(?P<value>(?:\\.|(?!(?P=q))[^\\\n]){16,})(?P=q)"
-        r"(?![A-Za-z0-9_])")),
-    ("credential-assignment", re.compile(
-        r"(?i)(?<![A-Za-z0-9_])[\"']?[A-Za-z0-9_.-]*"
-        r"(?:api[_-]?key|secret|token|password|passwd)"
-        r"(?:[_-]?(?:access[_-]?key|key[_-]?base|value|hash|token|secret))*"
-        r"[\"']?\s*[:=]\s*(?P<q>['\"])(?P<value>(?:\\.|(?!(?P=q))[^\\\n]){16,})(?P=q)"
-        r"(?![A-Za-z0-9_])")),
+    ("credential-assignment", re.compile(CREDENTIAL_ASSIGNMENT + r"(?P<q>['\"]{3})" + QUOTED_VALUE)),
+    ("credential-assignment", re.compile(CREDENTIAL_ASSIGNMENT + r"(?P<q>['\"])" + QUOTED_VALUE)),
     ("environment-fallback", re.compile(
         r"(?i)(?:os\.)?(?:getenv|environ\.get)\(\s*(['\"])(?P<name>[^'\"]+)\1\s*,\s*"
-        r"(?P<q>['\"])(?P<value>(?:\\.|(?!(?P=q))[^\\\n]){16,})(?P=q)"
-        r"(?![A-Za-z0-9_])")),
+        r"(?P<q>['\"])" + QUOTED_VALUE)),
 ]
 
 PLACEHOLDER = re.compile(
@@ -75,6 +70,9 @@ SENSITIVE_EXEMPT = re.compile(
     r"|[^/]*_example\.[^/]+)$")
 KEY_CONTAINER = re.compile(
     r"[^/]+\.(?:pem|key|p12|pfx|keystore|jks|bks)$", re.IGNORECASE)
+SHELL_DELIMITER = re.compile(r"\$\{|}")
+SHELL_VARIABLE = re.compile(r"\$(?:\{|[A-Za-z_]\w*)")
+SHELL_FALLBACK = re.compile(r"[A-Za-z_][A-Za-z0-9_]*:?[=+-](.*)$", re.S)
 SHELL_REFERENCE = re.compile(r'^\$(?:\{[^"\']*\}|[A-Za-z_][A-Za-z0-9_]*)$')
 CREDENTIAL_NAME = re.compile(r"(?i)api[_-]?key|secret|token|password|passwd")
 
@@ -89,46 +87,32 @@ def exempt(value):
             or bool(PLACEHOLDER.search(value)))
 
 
+def _expansion_end(text, start):
+    """Find the closing brace of a shell expansion, allowing nested defaults."""
+    depth = 1
+    for token in SHELL_DELIMITER.finditer(text, start):
+        depth += 1 if token.group() == "${" else -1
+        if depth == 0:
+            return token.start()
+    return len(text)
+
+
 def shell_fallbacks(text):
+    """Collect literal fragments, ignoring variable names and :? or ? diagnostics."""
     literals = []
-    index = 0
-    literal_start = 0
-    while index < len(text):
-        if text.startswith("${", index):
-            depth = 0
-            end = index
-            while end < len(text):
-                if text.startswith("${", end):
-                    depth += 1
-                    end += 2
-                elif text[end] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                    end += 1
-                else:
-                    end += 1
-            if literal_start < index:
-                literals.append(text[literal_start:index])
-            inner = text[index + 2:end]
-            match = re.match(r"[A-Za-z_][A-Za-z0-9_]*"
-                             r"(:-|:=|:\+|:\?|-|=|\+|\?)(.*)$", inner, re.S)
-            if match and match.group(1) not in (":?", "?"):
-                literals.extend(shell_fallbacks(match.group(2)))
-            index = end + 1
-            literal_start = index
-        elif text[index] == "$" and re.match(r"[A-Za-z_]", text[index + 1:index + 2]):
-            if literal_start < index:
-                literals.append(text[literal_start:index])
-            end = index + 1
-            while end < len(text) and (text[end].isalnum() or text[end] == "_"):
-                end += 1
-            index = end
-            literal_start = index
-        else:
-            index += 1
-    if literal_start < len(text):
-        literals.append(text[literal_start:])
+    start = 0
+    while variable := SHELL_VARIABLE.search(text, start):
+        if start < variable.start():
+            literals.append(text[start:variable.start()])
+        start = variable.end()
+        if variable.group() == "${":
+            end = _expansion_end(text, start)
+            fallback = SHELL_FALLBACK.match(text[start:end])
+            if fallback:
+                literals.extend(shell_fallbacks(fallback.group(1)))
+            start = end + 1
+    if start < len(text):
+        literals.append(text[start:])
     return literals
 
 
@@ -167,16 +151,12 @@ def git_output(root, *args):
 
 def config(root):
     root = repository_root(root)
-    path = None
     common = git("-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if common.returncode == 0:
-        candidate = Path(common.stdout.strip()) / "governance" / "governance.json"
-        if candidate.is_file():
-            path = candidate
+    policy = Path(common.stdout.strip()) / "governance" / "governance.json"
     values = {key: list(value) if isinstance(value, list) else value
               for key, value in DEFAULT_CONFIG.items()}
-    if path is not None:
-        loaded = json.loads(path.read_text())
+    if common.returncode == 0 and policy.is_file():
+        loaded = json.loads(policy.read_text())
         if not isinstance(loaded, dict):
             raise SystemExit("governance: .githooks/governance.json must be an object")
         values.update(loaded)
@@ -189,52 +169,45 @@ def config(root):
     return values
 
 
+def _secret_rule(line, allow):
+    for rule, pattern in SECRET_RULES:
+        for match in pattern.finditer(line):
+            if rule == "environment-fallback" and not CREDENTIAL_NAME.search(match.group("name")):
+                continue
+            value = match.group("value") if "value" in pattern.groupindex else match.group()
+            if value not in allow and not exempt(value) and not shell_reference_is_safe(value):
+                return rule
+    return None
+
+
 def scan_text(text, allow=()):
     findings = []
     for number, line in enumerate(text.splitlines(), 1):
-        found = False
-        for rule, pattern in SECRET_RULES:
-            for match in pattern.finditer(line):
-                value = match.group("value") if "value" in pattern.groupindex else match.group(0)
-                if (rule == "environment-fallback"
-                        and not CREDENTIAL_NAME.search(match.group("name"))):
-                    continue
-                if value in allow or exempt(value):
-                    continue
-                if shell_reference_is_safe(value):
-                    continue
-                findings.append((number, rule))
-                found = True
-                break
-            if found:
-                break
+        rule = _secret_rule(line, allow)
+        if rule:
+            findings.append((number, rule))
     return findings
 
 
 def tracked_entries(root, staged, changed_only):
     """Return (path, blob sha) for the index or for the committed tree."""
+    changed = None
+    if staged and changed_only:
+        changed = set(filter(None, git_output(
+            root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT").split("\0")))
     if staged:
-        changed = None
-        if changed_only:
-            changed = set(filter(None, git_output(
-                root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT").split("\0")))
-        entries = []
-        for record in git_output(root, "ls-files", "-s", "-z").split("\0"):
-            if not record:
-                continue
-            meta, path = record.split("\t", 1)
-            mode, sha, _stage = meta.split()
-            if mode != "160000" and (changed is None or path in changed):
-                entries.append((path, sha))
-        return entries
+        records = git_output(root, "ls-files", "-s", "-z")
+    else:
+        records = git_output(root, "ls-tree", "-r", "-z", "--full-tree", "HEAD")
     entries = []
-    for record in git_output(root, "ls-tree", "-r", "-z", "--full-tree", "HEAD").split("\0"):
+    for record in records.split("\0"):
         if not record:
             continue
         meta, path = record.split("\t", 1)
-        mode, _kind, sha = meta.split()
-        if mode != "160000":
-            entries.append((path, sha))
+        # ls-files gives mode/sha/stage, ls-tree gives mode/type/sha.
+        mode, second, third = meta.split()
+        if mode != "160000" and (changed is None or path in changed):
+            entries.append((path, second if staged else third))
     return entries
 
 
@@ -294,8 +267,7 @@ def audit(root, staged, settings, changed_only=False):
     findings = []
     entries = [(path, sha) for path, sha in tracked_entries(root, staged, changed_only)
                if not ignored(path, settings["ignore_paths"])]
-    sensitive = [(path, sha) for path, sha in entries if is_sensitive(path)]
-    sensitive_paths = {path for path, _sha in sensitive}
+    sensitive_paths = {path for path, _ in entries if is_sensitive(path)}
     findings.extend(f"{path}: sensitive file is tracked" for path in sorted(sensitive_paths))
     candidates = [(path, sha) for path, sha in entries if path not in sensitive_paths]
     objects = read_objects(root, [sha for _path, sha in candidates])
@@ -345,22 +317,18 @@ def protected_push(lines, settings, is_ancestor):
 def hook_pre_commit(root):
     problems = audit(root, True, config(root), changed_only=True)
     ruff_bin = shutil.which("ruff")
-    if ruff_bin:
-        staged_py = [
-            path
-            for path in git_output(root, "diff", "--cached", "--name-only", "--diff-filter=ACM", "-z").split("\0")
-            if path.endswith(".py")
-        ]
-        if staged_py:
-            res = subprocess.run(
-                [ruff_bin, "check", "--quiet", *staged_py],
-                cwd=root,
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode != 0:
-                detail = (res.stdout or res.stderr).strip()
-                problems.append(f"ruff check failed on staged Python files:\n{detail}" if detail else "ruff check failed")
+    if not ruff_bin:
+        return problems
+    staged_py = [
+        path for path in git_output(root, "diff", "--cached", "--name-only", "--diff-filter=ACM", "-z").split("\0")
+        if path.endswith(".py")
+    ]
+    if not staged_py:
+        return problems
+    res = run(ruff_bin, "check", "--quiet", *staged_py, cwd=root)
+    if res.returncode != 0:
+        detail = (res.stdout or res.stderr).strip()
+        problems.append(f"ruff check failed on staged Python files:\n{detail}" if detail else "ruff check failed")
     return problems
 
 
@@ -396,15 +364,61 @@ def tracked_hooks(root_path, source_dir):
     return [(path, f".githooks/{path.name}") for path in hook_sources(source_dir)]
 
 
+def _missing_files(paths):
+    return [f"missing file {path.name} in {path.parent}" for path in paths if not path.is_file()]
+
+
+def _common_git_dir(root):
+    common = git_output(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common.strip())
+
+
+def _hook_worktrees(root, layout):
+    enabled = git("-C", root, "config", "--bool", "--get", "extensions.worktreeConfig")
+    if enabled.stdout.strip() != "true":
+        return [root]
+    return [str(path) for path in layout[2] if path.is_dir()]
+
+
+def _hook_path(worktree, target):
+    result = git("-C", worktree, "config", "--path", "--get", "core.hooksPath")
+    configured = result.stdout.strip()
+    return configured, bool(configured) and Path(configured).resolve() == target.resolve()
+
+
+def _verify_merge_gate(root, target, source):
+    problems = []
+    for name, dest_rel in MERGE_GATE_FILES:
+        installed = target / name
+        if installed.is_symlink() or not installed.is_file():
+            problems.append(f"{installed} is missing or not a regular file; run install --include-merge-gate")
+            continue
+        if source is not None:
+            expected = source / name
+            if not expected.is_file():
+                problems.append(f"missing file {name} in {source}")
+                continue
+        else:
+            expected = root / dest_rel
+            if not expected.exists() and not expected.is_symlink():
+                continue
+            error = _validate_regular_destination(root, dest_rel)
+            if error:
+                problems.append(f"{dest_rel} invalid destination: {error}")
+                continue
+        if installed.read_bytes() != expected.read_bytes():
+            problems.append(f"{installed} differs from {expected}; run install --include-merge-gate")
+    return problems
+
+
 def verify(root, source=None, include_merge_gate=False):
     root = repository_root(root)
     hook_source = Path(source) if source else Path(root) / ".githooks"
     files = hook_sources(hook_source)
-    missing = [path for path in files if not path.is_file()]
+    missing = _missing_files(files)
     if missing:
-        return [f"missing file {path.name} in {path.parent}" for path in missing]
-    target = Path(git_output(root, "rev-parse", "--path-format=absolute",
-                             "--git-common-dir").strip()) / "governance"
+        return missing
+    target = _common_git_dir(root) / "governance"
     policy = hook_source / "governance.json"
     expected_policy = policy.read_text() if policy.is_file() else "{}\n"
     problems = []
@@ -421,47 +435,17 @@ def verify(root, source=None, include_merge_gate=False):
     if installed_policy.is_symlink() or not installed_policy.is_file():
         problems.append(f"{installed_policy} is missing; run install")
     elif installed_policy.read_text() != expected_policy:
-        problems.append(f"{installed_policy} differs from {policy if policy.is_file() else 'the default policy'}; run install")
+        expected = policy if policy.is_file() else "the default policy"
+        problems.append(f"{installed_policy} differs from {expected}; run install")
     check_gate = include_merge_gate or any(
         (target / src_name).exists() or (target / src_name).is_symlink()
         for src_name, _ in MERGE_GATE_FILES
     )
     if check_gate:
-        root_path = Path(root)
-        for src_name, dest_rel in MERGE_GATE_FILES:
-            installed = target / src_name
-            if installed.is_symlink() or not installed.is_file():
-                problems.append(
-                    f"{installed} is missing or not a regular file; run install --include-merge-gate"
-                )
-                continue
-            if source is not None:
-                expected_file = hook_source / src_name
-                if not expected_file.is_file():
-                    problems.append(f"missing file {src_name} in {hook_source}")
-                elif installed.read_bytes() != expected_file.read_bytes():
-                    problems.append(
-                        f"{installed} differs from {expected_file}; run install --include-merge-gate"
-                    )
-            else:
-                repo_copy = root_path / dest_rel
-                if repo_copy.exists() or repo_copy.is_symlink():
-                    dest_error = _validate_regular_destination(root_path, dest_rel)
-                    if dest_error:
-                        problems.append(f"{dest_rel} invalid destination: {dest_error}")
-                    elif installed.read_bytes() != repo_copy.read_bytes():
-                        problems.append(
-                            f"{installed} differs from {repo_copy}; run install --include-merge-gate"
-                        )
-    layout = repository_layout(root)
-    worktrees = [str(path) for path in layout[2] if Path(path).is_dir()]
-    enabled = git("-C", root, "config", "--bool", "--get", "extensions.worktreeConfig")
-    if enabled.stdout.strip() != "true":
-        worktrees = [root]
-    for worktree in worktrees:
-        effective = git("-C", worktree, "config", "--path", "--get", "core.hooksPath")
-        configured = effective.stdout.strip()
-        if not configured or Path(configured).resolve() != target.resolve():
+        problems.extend(_verify_merge_gate(Path(root), target, hook_source if source is not None else None))
+    for worktree in _hook_worktrees(root, repository_layout(root)):
+        configured, matches = _hook_path(worktree, target)
+        if not matches:
             problems.append(f"core.hooksPath for {worktree} is {configured or 'unset'}, "
                             f"not {target}; run install")
     return problems
@@ -555,8 +539,7 @@ def inside(path, base):
 
 
 def repository_layout(root):
-    common = Path(git_output(root, "rev-parse", "--path-format=absolute",
-                             "--git-common-dir").strip()).resolve()
+    common = _common_git_dir(root).resolve()
     git_dir = Path(git_output(root, "rev-parse", "--path-format=absolute",
                               "--absolute-git-dir").strip()).resolve()
     roots = []
@@ -583,18 +566,14 @@ def previous_hooks(root, target, layout):
     result = git("-C", root, "config", "--path", "--get", "core.hooksPath")
     value = result.stdout.strip()
     if result.returncode == 0 and value:
-        path = Path(value)
-        if not path.is_absolute():
-            path = Path(root) / path
+        path = Path(root) / value
     else:
         default = git("-C", root, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
         if default.returncode != 0:
             return None
         path = Path(default.stdout.strip())
     path = path.resolve()
-    if path == target.resolve() or not path.is_dir():
-        return None
-    if worktree_controlled(path, layout):
+    if path == target.resolve() or not path.is_dir() or worktree_controlled(path, layout):
         return None
     return path
 
@@ -606,10 +585,9 @@ def inherited_hooks(worktrees, target, layout, skip):
         if directory is None:
             continue
         for entry in directory.iterdir():
-            if not (entry.is_file() and os.access(entry, os.X_OK)
-                    and entry.name in HOOK_NAMES
-                    and entry.name not in skip
-                    and not worktree_controlled(entry, layout)):
+            if not entry.is_file() or not os.access(entry, os.X_OK):
+                continue
+            if entry.name not in HOOK_NAMES or entry.name in skip or worktree_controlled(entry, layout):
                 continue
             known = sources.get(entry.name)
             if known is not None and known.resolve() != entry.resolve():
@@ -648,14 +626,22 @@ def _diff_summary(src_label, dst_label, src_bytes, dst_bytes, max_lines=20):
     return f"{summary}\n{preview}"
 
 
-def check_drift(root, source=None):
-    """Compare vendored governance files in root against canonical local/ sources."""
+def _vendor_paths(root, source):
     root_path = Path(repository_root(root))
     source_dir = Path(source) if source else Path(__file__).resolve().parent
+    error = None
     if not root_path.is_dir():
-        return [f"target root does not exist: {root_path}"]
-    if not source_dir.is_dir():
-        return [f"source directory does not exist: {source_dir}"]
+        error = f"target root does not exist: {root_path}"
+    elif not source_dir.is_dir():
+        error = f"source directory does not exist: {source_dir}"
+    return root_path, source_dir, error
+
+
+def check_drift(root, source=None):
+    """Compare vendored governance files in root against canonical local/ sources."""
+    root_path, source_dir, error = _vendor_paths(root, source)
+    if error:
+        return [error]
     problems = []
     for src_name, dest_rel in DRIFT_FILES:
         src_path = source_dir / src_name
@@ -685,16 +671,14 @@ def check_drift(root, source=None):
 
 def vendor(root, source=None):
     """Copy the canonical merge gate, and the hooks when the repository tracks them, into its worktree."""
-    root_path = Path(repository_root(root))
-    source_dir = Path(source) if source else Path(__file__).resolve().parent
-    if not root_path.is_dir():
-        return [f"target root does not exist: {root_path}"]
-    if not source_dir.is_dir():
-        return [f"source directory does not exist: {source_dir}"]
+    root_path, source_dir, error = _vendor_paths(root, source)
+    if error:
+        return [error]
     copies = [(source_dir / name, dest) for name, dest in MERGE_GATE_FILES] + tracked_hooks(root_path, source_dir)
     missing = [f"missing canonical file {path.name} in {path.parent}" for path, _ in copies if not path.is_file()]
     if missing:
         return missing
+    # Validate the entire destination set before copying the first file.
     dest_errors = [error for _, dest in copies if (error := _validate_regular_destination(root_path, dest))]
     if dest_errors:
         return dest_errors
@@ -706,17 +690,35 @@ def vendor(root, source=None):
     return []
 
 
+def _enable_hooks(root, worktrees, target):
+    result = git("-C", root, "config", "core.hooksPath", str(target))
+    if result.returncode != 0:
+        return [f"git config failed: {result.stderr.strip()}"]
+    for worktree in worktrees:
+        if not Path(worktree).is_dir():
+            continue
+        _, matches = _hook_path(worktree, target)
+        if matches:
+            continue
+        worktree_set = git("-C", worktree, "config", "--worktree",
+                           "core.hooksPath", str(target))
+        configured, matches = _hook_path(worktree, target)
+        if worktree_set.returncode != 0 or not matches:
+            return [f"core.hooksPath for {worktree} is overridden by worktree or "
+                    f"environment config: {configured or 'unset'}"]
+    return []
+
+
 def install(root, source=None, include_merge_gate=False):
     root = repository_root(root)
     source = Path(source) if source else Path(root) / ".githooks"
     files = hook_sources(source)
     gate_files = [source / name for name, _ in MERGE_GATE_FILES] if include_merge_gate else []
     required = files + gate_files
-    missing = [path for path in required if not path.is_file()]
+    missing = _missing_files(required)
     if missing:
-        return [f"missing file {path.name} in {path.parent}" for path in missing]
-    target = Path(git_output(root, "rev-parse", "--path-format=absolute",
-                             "--git-common-dir").strip()) / "governance"
+        return missing
+    target = _common_git_dir(root) / "governance"
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         return [f"{target} is not a regular directory"]
     for path in required:
@@ -724,10 +726,7 @@ def install(root, source=None, include_merge_gate=False):
         if error:
             return [error]
     layout = repository_layout(root)
-    worktrees = [str(path) for path in layout[2] if Path(path).is_dir()]
-    enabled = git("-C", root, "config", "--bool", "--get", "extensions.worktreeConfig")
-    if enabled.stdout.strip() != "true":
-        worktrees = [root]
+    worktrees = _hook_worktrees(root, layout)
     sources, conflicts = inherited_hooks(worktrees, target, layout, HOOK_FILES)
     if conflicts:
         return conflicts
@@ -740,30 +739,16 @@ def install(root, source=None, include_merge_gate=False):
     (target / "governance.json").write_text(policy.read_text() if policy.is_file() else "{}\n")
     for name, inherited in sorted(sources.items()):
         shim = target / name
-        if shim.is_symlink() or (shim.exists() and not shim.is_file()):
-            return [f"{shim} is not a regular file"]
+        error = _validate_regular_destination(target, name)
+        if error:
+            return [error]
         content = f"#!/bin/sh\nexec {shlex.quote(str(inherited))} \"$@\"\n"
         if not shim.exists() or shim.read_text() != content:
             shim.write_text(content)
             shim.chmod(0o755)
-    result = git("-C", root, "config", "core.hooksPath", str(target))
-    if result.returncode != 0:
-        return [f"git config failed: {result.stderr.strip()}"]
-    for worktree in worktrees:
-        if not Path(worktree).is_dir():
-            continue
-        effective = git("-C", worktree, "config", "--path", "--get", "core.hooksPath")
-        configured = effective.stdout.strip()
-        if configured and Path(configured).resolve() == target.resolve():
-            continue
-        worktree_set = git("-C", worktree, "config", "--worktree",
-                           "core.hooksPath", str(target))
-        effective = git("-C", worktree, "config", "--path", "--get", "core.hooksPath")
-        configured = effective.stdout.strip()
-        if (worktree_set.returncode != 0 or not configured
-                or Path(configured).resolve() != target.resolve()):
-            return [f"core.hooksPath for {worktree} is overridden by worktree or "
-                    f"environment config: {configured or 'unset'}"]
+    problems = _enable_hooks(root, worktrees, target)
+    if problems:
+        return problems
     for path in gate_files:
         shutil.copyfile(path, target / path.name)
     return []
@@ -791,22 +776,17 @@ def main(argv):
                              ".git/governance directory")
     options = parser.parse_args(argv)
     root = repository_root(str(Path(options.root).resolve()))
-    if options.command == "install":
-        problems = install(root, options.source, include_merge_gate=options.include_merge_gate)
-    elif options.command == "vendor":
-        problems = vendor(root, options.source)
-    elif options.command == "verify":
-        problems = verify(root, options.source, include_merge_gate=options.include_merge_gate)
-    elif options.command == "check-drift":
-        problems = check_drift(root, options.source)
-    else:
-        problems = {
-            "audit": lambda: audit(root, options.staged, config(root)),
-            "pre-commit": lambda: hook_pre_commit(root),
-            "commit-msg": lambda: hook_commit_msg(root, options.argument),
-            "pre-push": lambda: hook_pre_push(root, sys.stdin.read().splitlines(),
-                                              options.argument, options.push_url),
-        }[options.command]()
+    commands = {
+        "audit": lambda: audit(root, options.staged, config(root)),
+        "pre-commit": lambda: hook_pre_commit(root),
+        "commit-msg": lambda: hook_commit_msg(root, options.argument),
+        "pre-push": lambda: hook_pre_push(root, sys.stdin.read().splitlines(), options.argument, options.push_url),
+        "install": lambda: install(root, options.source, include_merge_gate=options.include_merge_gate),
+        "verify": lambda: verify(root, options.source, include_merge_gate=options.include_merge_gate),
+        "vendor": lambda: vendor(root, options.source),
+        "check-drift": lambda: check_drift(root, options.source),
+    }
+    problems = commands[options.command]()
     for problem in problems:
         print(f"governance: {problem}", file=sys.stderr)
     return 1 if problems else 0
