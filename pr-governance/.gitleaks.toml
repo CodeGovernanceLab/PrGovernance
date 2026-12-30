@@ -149,3 +149,18 @@ paths = [
   '''(?:^|/)AGENTS\.md$''',
   '''(?:^|/)docs/STYLE_GUIDE\.md$''',
 ]
+
+[[rules]]
+id = "ibkr-account-number"
+description = "Interactive Brokers account number that is not an obvious example"
+regex = '''\b(D?[UFI]\d{7,8}|DU\d{6,9})\b'''
+secretGroup = 1
+
+[[rules.allowlists]]
+description = "Examples: three zeros in a row, a counting run, or one repeated digit"
+regexTarget = "secret"
+regexes = [
+  '''000''',
+  '''12345|23456|34567|45678|56789|98765|87654|76543|65432|54321''',
+  '''1{5}|2{5}|3{5}|4{5}|5{5}|6{5}|7{5}|8{5}|9{5}''',
+]

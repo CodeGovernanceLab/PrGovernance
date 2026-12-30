@@ -30,7 +30,9 @@ jobs:
       - name: Test the scanner
         env:
           GITLEAKS_BIN: ${{ runner.temp }}/gitleaks-bin/gitleaks
-        run: python3 pr-governance/scripts/test_secret_scan.py
+        run: |
+          python3 pr-governance/scripts/test_secret_scan.py
+          python3 pr-governance/scripts/test_account_number_rule.py
       - name: Test file size and complexity ratchets
         run: PYTHONPATH=pr-governance/scripts python3 -m unittest discover -s pr-governance/scripts -p 'test_*_ratchet.py' -v
       - name: Test the local hook runner

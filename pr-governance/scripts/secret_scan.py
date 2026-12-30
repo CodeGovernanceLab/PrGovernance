@@ -13,6 +13,9 @@ import tempfile
 from pathlib import Path
 
 IDENTITY_FIELDS = ('RuleID', 'File', 'Commit', 'StartLine', 'Fingerprint')
+# An account number is not a credential: it cannot be revoked, and an old commit keeps it
+# until its history is rewritten. New commits are blocked; the history scan only counts it.
+REPORT_ONLY_IN_HISTORY = frozenset({'ibkr-account-number'})
 BASELINE_FIELDS = set(IDENTITY_FIELDS) | {'Secret', 'Match'}
 # The scanner, its rules and its pinned binary live in the governance action, so
 # the repository under judgement cannot change the rules that judge it.
@@ -159,8 +162,10 @@ def history(binary, baseline_path, summary, create=False, root=None, config=None
             else:
                 new_findings.append(finding)
         write_summary(summary, new_findings)
-        print(f'History scan: {len(new_findings)} new finding(s); {len(known)} baseline identities')
-        return int(bool(new_findings))
+        blocking = [finding for finding in new_findings if finding['RuleID'] not in REPORT_ONLY_IN_HISTORY]
+        print(f'History scan: {len(blocking)} new finding(s); {len(new_findings) - len(blocking)} report-only; '
+              f'{len(known)} baseline identities')
+        return int(bool(blocking))
 
 
 def range_scan(binary, base, head, root=None, config=None):

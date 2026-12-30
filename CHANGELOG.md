@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The shared Gitleaks rules find Interactive Brokers account numbers. New commits and
+  published files with one are blocked. The scan of the complete history only counts
+  them, because an old commit cannot be corrected without rewriting it.
 - `org_audit.py` and `repo_config_audit.py` read private repositories by default and
   report an owner whose repositories cannot be listed instead of skipping it. In GitHub
   Actions, private repositories appear only as a number. `--catalog` takes the list of
