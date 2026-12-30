@@ -389,6 +389,13 @@ def hook_sources(source):
     return [source / name for name in HOOK_FILES] + list(scanner_files(source))
 
 
+def tracked_hooks(root_path, source_dir):
+    """(source, path in the repository) of the hook files, when the repository keeps its own copy."""
+    if not (root_path / ".githooks" / "governance.py").is_file():
+        return []
+    return [(path, f".githooks/{path.name}") for path in hook_sources(source_dir)]
+
+
 def verify(root, source=None, include_merge_gate=False):
     root = repository_root(root)
     hook_source = Path(source) if source else Path(root) / ".githooks"
@@ -677,32 +684,25 @@ def check_drift(root, source=None):
 
 
 def vendor(root, source=None):
-    """Copy canonical merge-gate files into the target repository worktree."""
+    """Copy the canonical merge gate, and the hooks when the repository tracks them, into its worktree."""
     root_path = Path(repository_root(root))
     source_dir = Path(source) if source else Path(__file__).resolve().parent
     if not root_path.is_dir():
         return [f"target root does not exist: {root_path}"]
     if not source_dir.is_dir():
         return [f"source directory does not exist: {source_dir}"]
-    missing = [
-        f"missing canonical file {src_name} in {source_dir}"
-        for src_name, _ in MERGE_GATE_FILES
-        if not (source_dir / src_name).is_file()
-    ]
+    copies = [(source_dir / name, dest) for name, dest in MERGE_GATE_FILES] + tracked_hooks(root_path, source_dir)
+    missing = [f"missing canonical file {path.name} in {path.parent}" for path, _ in copies if not path.is_file()]
     if missing:
         return missing
-    dest_errors = [
-        error
-        for _, dest_rel in MERGE_GATE_FILES
-        for error in [_validate_regular_destination(root_path, dest_rel)]
-        if error
-    ]
+    dest_errors = [error for _, dest in copies if (error := _validate_regular_destination(root_path, dest))]
     if dest_errors:
         return dest_errors
-    for src_name, dest_rel in MERGE_GATE_FILES:
+    for path, dest_rel in copies:
         dest = root_path / dest_rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source_dir / src_name, dest)
+        shutil.copyfile(path, dest)
+        dest.chmod(0o755 if path.name in HOOK_FILES else 0o644)
     return []
 
 

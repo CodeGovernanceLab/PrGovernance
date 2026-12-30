@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `governance.py vendor` also updates the hooks of a repository that tracks them. Nine
+  private repositories still had the hooks of November, because it copied only the merge gate.
 - When a comment, label or review arrives while the gate runs, the gate reads the
   evidence again, up to three times. Before, it set all three checks to `error` until the
   next run, and an approval given in those seconds was refused.
