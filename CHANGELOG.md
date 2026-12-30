@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When a comment, label or review arrives while the gate runs, the gate reads the
+  evidence again, up to three times. Before, it set all three checks to `error` until the
+  next run, and an approval given in those seconds was refused.
+
 ## v3.13.0
 
 - The shared Gitleaks rules find Interactive Brokers account numbers. New commits and
