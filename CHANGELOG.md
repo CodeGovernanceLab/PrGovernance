@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `repo_config_audit.py` says when it cannot read the variables of a repository instead
+  of calling them missing, checks only the variables that the governance workflows use,
+  and no longer warns about check rules without an exception: nobody may skip them.
+
 ## v3.13.0
 
 - The shared Gitleaks rules find Interactive Brokers account numbers. New commits and
