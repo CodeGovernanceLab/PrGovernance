@@ -113,12 +113,12 @@ python3 PrGovernance/local/governance.py vendor --root <repository> \
 canonical source file is missing or any worktree destination is a symlink or
 non-regular file.
 
-A repository that tracks `.githooks/governance.py` gets the hook files, `secret_scan.py` and
-`.gitleaks.toml` updated as well. `vendor` adds no hooks elsewhere and leaves
+A repository that tracks `.githooks/governance.py` gets the hook files, `hook_install.py`,
+`secret_scan.py` and `.gitleaks.toml` updated as well. `vendor` adds no hooks elsewhere and leaves
 `.githooks/governance.json` alone.
 The trusted checkout installs the scanner and rules alongside the hooks.
-For private repositories, `scripts/init_repo.py` writes the hooks plus
-`secret_scan.py` and `.gitleaks.toml` into `.githooks/`. Both files are required
+For private repositories, `scripts/init_repo.py` writes the hooks plus `hook_install.py`,
+`secret_scan.py` and `.gitleaks.toml` into `.githooks/`. All three are required
 by `install` and `verify`; re-run `init_repo.py` to add them to an older
 `.githooks/`, since it only writes missing files. To install from the committed
 copy, run `python3 .githooks/governance.py install` once from the reviewed
@@ -177,7 +177,7 @@ never makes a clone unverifiable. Run it after pulling a change to the vendored
 hooks, and before trusting a clone that was installed by someone else; a
 non-empty result means `install` must run again from a trusted copy.
 
-`check-drift` compares the SHA-256 digest of `.githooks/governance.py`,
+`check-drift` compares the SHA-256 digest of `.githooks/governance.py`, `.githooks/hook_install.py`,
 `governance/merge_gate.py`, `governance/tests/test_merge_gate*.py`, and
 `scripts/check_hygiene.py` in `--root` against the canonical files in
 `--source` (defaulting to the directory containing `governance.py`). If any
