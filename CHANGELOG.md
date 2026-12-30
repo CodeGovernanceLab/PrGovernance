@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v3.14.0
+
 - The Git hooks run the leak guard of the machine when it is installed (AgentOps
   `guards/`), so that every coding tool is checked, not only those with hooks of their own.
 - `governance.py vendor` also updates the hooks of a repository that tracks them. Nine
@@ -12,6 +14,8 @@
 - `repo_config_audit.py` says when it cannot read the variables of a repository instead
   of calling them missing, checks only the variables that the governance workflows use,
   and no longer warns about check rules without an exception: nobody may skip them.
+- `merge_gate.py` and `governance.py` are about 270 lines shorter with the same decisions.
+  The audit of direct pushes no longer stops at a commit with an empty message.
 
 ## v3.13.0
 
