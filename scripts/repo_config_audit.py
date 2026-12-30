@@ -146,10 +146,6 @@ def _audit_required_checks(
             has_default_branch_rule = True
             required.update(check["context"] for check in checks)
         name = rs.get("name", rs.get("id"))
-        if has_enforced_policy and not rs.get("bypass_actors"):
-            issues.append(
-                f"ruleset '{name}' enforces required_status_checks with empty bypass_actors (admin recovery deadlock risk)"
-            )
         unpinned = [check["context"] for check in checks if not _is_pinned(check)]
         if unpinned:
             issues.append(
@@ -168,6 +164,32 @@ def _is_pinned(check: dict) -> bool:
     return type(app_id) is int and app_id > 0
 
 
+def _variable_issues(
+    governance_vars: tuple[str, ...], uses_ai_gateway: bool, *, repo_vars: frozenset[str] | None, **where
+) -> list[str]:
+    if repo_vars is None:
+        return ["Actions variables unreadable"]
+    issues = []
+    for var_name in governance_vars:
+        if is_var_visible(var_name, repo_vars=repo_vars, **where):
+            continue
+        meta = where["org_vars"].get(var_name)
+        selected = where["repo_visibility"].lower() == "private" and meta and meta.visibility.lower() == "selected"
+        hint = " (org var is selected; private repos on Free orgs need a repo var)" if selected else ""
+        issues.append(f"missing visible governance var {var_name}{hint}")
+    if uses_ai_gateway and not is_var_visible("AI_GATEWAY_URL", repo_vars=repo_vars, **where):
+        issues.append("missing visible AI_GATEWAY_URL for gateway workflow")
+    return issues
+
+
+def _fetch_repo_vars(slug: str, runner: Callable[..., subprocess.CompletedProcess]) -> frozenset[str] | None:
+    """Names of the repository variables, or None when the token may not read them."""
+    rc, payload = _gh_json(["api", f"repos/{slug}/actions/variables?per_page=100"], runner)
+    if rc != 0 or not isinstance(payload, dict):
+        return None
+    return frozenset(str(v["name"]) for v in payload.get("variables") or [] if v.get("name"))
+
+
 def evaluate_repo_config(
     *,
     slug: str,
@@ -177,7 +199,7 @@ def evaluate_repo_config(
     has_risk_gate_workflow: bool,
     has_enforced_policy: bool,
     uses_ai_gateway: bool,
-    repo_vars: frozenset[str],
+    repo_vars: frozenset[str] | None,
     org_vars: dict[str, OrgVariableMeta],
     rulesets: list[dict] | None,
     has_classic_branch_protection: bool | None,
@@ -198,36 +220,17 @@ def evaluate_repo_config(
     elif actions_enabled is None:
         issues.append("GitHub Actions permission state unreadable")
 
-    if has_risk_gate_workflow:
-        for var_name in required_gov_vars:
-            if not is_var_visible(
-                var_name,
-                repo_name=repo_name,
-                repo_visibility=visibility,
-                repo_vars=repo_vars,
-                org_vars=org_vars,
-                free_org_selected_blocks_private=free_org_selected_blocks_private,
-            ):
-                hint = (
-                    " (org var is selected; private repos on Free orgs need a repo var)"
-                    if (
-                        visibility.lower() == "private"
-                        and var_name in org_vars
-                        and org_vars[var_name].visibility.lower() == "selected"
-                    )
-                    else ""
-                )
-                issues.append(f"missing visible governance var {var_name}{hint}")
-
-    if uses_ai_gateway and not is_var_visible(
-        "AI_GATEWAY_URL",
-        repo_name=repo_name,
-        repo_visibility=visibility,
-        repo_vars=repo_vars,
-        org_vars=org_vars,
-        free_org_selected_blocks_private=free_org_selected_blocks_private,
-    ):
-        issues.append("missing visible AI_GATEWAY_URL for gateway workflow")
+    issues.extend(
+        _variable_issues(
+            required_gov_vars if has_risk_gate_workflow else (),
+            uses_ai_gateway,
+            repo_name=repo_name,
+            repo_visibility=visibility,
+            repo_vars=repo_vars,
+            org_vars=org_vars,
+            free_org_selected_blocks_private=free_org_selected_blocks_private,
+        )
+    )
 
     if canonical_sha and pinned_shas:
         stale = sorted({sha[:8] for sha in pinned_shas if sha != canonical_sha})
@@ -311,19 +314,14 @@ def _audit_single_repo(
         else None
     )
 
-    rv_rc, rv_payload = _gh_json(["api", f"repos/{slug}/actions/variables?per_page=100"], runner)
-    repo_vars = frozenset(
-        str(v.get("name") or "")
-        for v in ((rv_payload.get("variables") or []) if (rv_rc == 0 and isinstance(rv_payload, dict)) else [])
-        if v.get("name")
-    )
-
+    repo_vars = _fetch_repo_vars(slug, runner)
     wf_rc, wf_list = _gh_json(["api", f"repos/{slug}/contents/.github/workflows"], runner)
     wf_entries = wf_list if (wf_rc == 0 and isinstance(wf_list, list)) else []
     wf_names = {str(e.get("name") or "") for e in wf_entries if str(e.get("name") or "").endswith((".yml", ".yaml"))}
     has_risk_gate = bool(wf_names & {"risk-gate.yml", "engineering-governance.yml"})
     uses_gateway = repo_name in gateway_repos
     pinned_shas: list[str] = []
+    used_vars: set[str] = set()
 
     # Check governance workflows for PrGovernance SHA pins
     for name in sorted(wf_names & {"risk-gate.yml", "gitleaks.yml", "engineering-governance.yml", "autoland.yml"}):
@@ -331,6 +329,7 @@ def _audit_single_repo(
         if c_rc == 0 and isinstance(c_obj, dict) and c_obj.get("content"):
             text = base64.b64decode(c_obj["content"]).decode("utf-8", errors="ignore")
             pinned_shas.extend(PIN_RE.findall(text))
+            used_vars.update(re.findall(r"\bvars\.([A-Z_]+)", text))
             if GATEWAY_REF_RE.search(text):
                 uses_gateway = True
 
@@ -375,6 +374,7 @@ def _audit_single_repo(
         pinned_shas=pinned_shas,
         canonical_sha=canonical_sha,
         default_branch=branch,
+        required_gov_vars=tuple(name for name in DEFAULT_REQUIRED_GOV_VARS if name in used_vars),
     )
 
 

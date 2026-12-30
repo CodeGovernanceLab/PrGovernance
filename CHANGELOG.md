@@ -5,6 +5,9 @@
 - When a comment, label or review arrives while the gate runs, the gate reads the
   evidence again, up to three times. Before, it set all three checks to `error` until the
   next run, and an approval given in those seconds was refused.
+- `repo_config_audit.py` says when it cannot read the variables of a repository instead
+  of calling them missing, checks only the variables that the governance workflows use,
+  and no longer warns about check rules without an exception: nobody may skip them.
 
 ## v3.13.0
 

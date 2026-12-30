@@ -213,7 +213,16 @@ class RepoConfigAuditTests(unittest.TestCase):
         self.assertIn("missing visible governance var GOVERNANCE_REVIEWERS_JSON", joined)
         self.assertIn("missing visible AI_GATEWAY_URL", joined)
         self.assertIn("stale PrGovernance SHA", joined)
-        self.assertIn("empty bypass_actors", joined)
+        self.assertNotIn("bypass", joined)  # nobody may skip the checks: that is the design
+
+    def test_unreadable_variables_are_not_reported_as_missing(self) -> None:
+        finding = evaluate_repo_config(
+            slug="Org/App", visibility="public", archived=False, actions_enabled=True,
+            has_risk_gate_workflow=True, has_enforced_policy=False, uses_ai_gateway=True,
+            repo_vars=None, org_vars={}, rulesets=[], has_classic_branch_protection=True,
+            pinned_shas=[], canonical_sha="",
+        )
+        self.assertEqual(finding.issues, ("Actions variables unreadable",))
 
     def test_clean_repo_returns_none(self) -> None:
         org_vars = {
