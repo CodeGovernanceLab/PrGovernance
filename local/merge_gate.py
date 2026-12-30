@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Dict, Iterator, NamedTuple, Tuple, Union
 
 API_ROOT = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 USER_AGENT = "repository-merge-gate/1"
@@ -43,7 +43,7 @@ ACTIONS_APP_ID = 15368
 ACTIONS_BOT = "github-actions[bot]"
 RECEIPT_MARKER_NAMES = ("ai-review-receipt:v1", "codex-review-receipt:v1", "codex-review-state:v1")
 RECEIPT_MARKER_OPEN = re.compile(
-    r"<!--\s*(ai-review-receipt:v1|codex-review-receipt:v1|codex-review-state:v1)"
+    r"<!--\s*(" + "|".join(RECEIPT_MARKER_NAMES) + ")"
     r"(?=\s|-->|$|[^A-Za-z0-9_.:-])"
 )
 COMPLETE_COVERAGE = {"complete", "completed", "full", "reported_complete", "all"}
@@ -66,6 +66,7 @@ AI_REVIEW_MODES: frozenset[str] = frozenset({"advisory", "required"})
 BODY_BRACKET_SEVERITY_RE = re.compile(r"\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*", re.IGNORECASE)
 BODY_DOT_SEVERITY_RE = re.compile(r"· \*\*(Critical|High|Medium|Low)\*\*")
 BODY_BADGE_SEVERITY_RE = re.compile(r"badge/(P[0-3])-")
+BODY_SEVERITIES = (BODY_BRACKET_SEVERITY_RE, BODY_DOT_SEVERITY_RE, BODY_BADGE_SEVERITY_RE)
 ALL_REVIEW_PROVIDERS = {"codex", "claude", "cursor", "opencode", "deepseek", "gemini"}
 UNIFIED_API_REVIEW_PROVIDERS = ("opencode", "deepseek", "gemini")
 REVIEWER_PROVIDERS: dict[str, tuple[str | tuple[str, ...], tuple[int, ...]]] = {
@@ -83,7 +84,6 @@ REVIEWER_PROVIDERS: dict[str, tuple[str | tuple[str, ...], tuple[int, ...]]] = {
     "qsl-opencode-reviewer[bot]": ("opencode", (0,)),
     "gdei-opencode-reviewer[bot]": ("opencode", (0,)),
 }
-ACTION_PIN = re.compile(r"^\s*-?\s*uses\s*:")
 ACTION_TARGET = re.compile(
     r"^\s*-?\s*uses\s*:\s*[\"']?([^@\"'\s]+)@([0-9a-f]{40})[\"']?\s*(?:#.*)?$"
 )
@@ -98,13 +98,30 @@ STRUCTURAL_PATHS = (
     # exemption must not let them change without review.
     re.compile(r"(^|/)(profiles?|skills?)(/|$)"),
     re.compile(r"(^|/)\.agents(/|$)"),
-    re.compile(r"(^|/)(dockerfile(?:\..*)?|docker-compose[^/]*|compose\.ya?ml|vercel\.json|wrangler\.(?:toml|jsonc?)|firebase\.json)$"),
-    re.compile(r"(^|/)(pyproject\.toml|package\.json|.*\.config\.[^/]+|\.ruff\.toml|ruff-shared\.toml|pyrightconfig\.json|\.importlinter|importlinter\.toml|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|\.pre-commit-config\.yaml|knip\.jsonc?|\.jscpd\.json)$"),
+    re.compile(
+        r"(^|/)(dockerfile(?:\..*)?|docker-compose[^/]*|compose\.ya?ml|"
+        r"vercel\.json|wrangler\.(?:toml|jsonc?)|firebase\.json)$"
+    ),
+    re.compile(
+        r"(^|/)(pyproject\.toml|package\.json|.*\.config\.[^/]+|\.ruff\.toml|"
+        r"ruff-shared\.toml|pyrightconfig\.json|\.importlinter|importlinter\.toml|"
+        r"build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|"
+        r"\.pre-commit-config\.yaml|knip\.jsonc?|\.jscpd\.json)$"
+    ),
     re.compile(r"\.(?:tf|tfvars)$"),
 )
 DEFAULT_MAX_T1_DIFF_LINES = 500
 DRIFT_NON_CODE = re.compile(r"^(?:\.github/workflows/|docs/)|(?:\.(?:md|txt|rst))$", re.IGNORECASE)
-BUILD_MANIFEST = re.compile(r"(?:^|/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|Package\.swift|Package\.resolved|Podfile(?:\.lock)?|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|libs\.versions\.toml|pom\.xml|tsconfig(?:\.[A-Za-z0-9_.-]+)?\.json)$", re.IGNORECASE)
+BUILD_MANIFEST = re.compile(
+    r"(?:^|/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|npm-shrinkwrap\.json|"
+    r"pyproject\.toml|uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|"
+    r"requirements(?:-[A-Za-z0-9_.-]+)?\.txt|"
+    r"Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|Gemfile(?:\.lock)?|"
+    r"Package\.swift|Package\.resolved|Podfile(?:\.lock)?|"
+    r"build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|libs\.versions\.toml|"
+    r"pom\.xml|tsconfig(?:\.[A-Za-z0-9_.-]+)?\.json)$",
+    re.IGNORECASE,
+)
 PROSE_OR_FIXTURE_DIFF = re.compile(r"(?:\.(?:md|txt|rst)$|(?:^|/)fixtures(?:\/|$))", re.IGNORECASE)
 TEST_SOURCE_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|spec)(?:/|$)|(?:\.|_)(?:test|spec)\.[^/]+$", re.IGNORECASE)
 KEYWORD_PATHS = (
@@ -117,9 +134,7 @@ KEYWORD_PATHS = (
 
 # Limit T0 exemptions to Markdown prose files (non-prose under docs/, such as
 # docs/conf.py, doc/tool.sh, or docs/requirements.txt, still requires review).
-PLAIN_DOC = (
-    re.compile(r"\.md$", re.IGNORECASE),
-)
+PLAIN_DOC = re.compile(r"\.md$", re.IGNORECASE)
 
 SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -291,13 +306,7 @@ def request(
     raw_text: bool = False,
 ) -> Any:
     payload, _ = _raw_request(
-        method,
-        path,
-        body=body,
-        params=params,
-        allow=allow,
-        accept=accept,
-        raw_text=raw_text,
+        method, path, body=body, params=params, allow=allow, accept=accept, raw_text=raw_text
     )
     return payload
 
@@ -330,34 +339,34 @@ def paginate(path: str, params: dict[str, Any] | None = None) -> list[dict[str, 
         page += 1
 
 
+# Policy and gate integrity
+
+def _repository_file(repo: str, ref: str, path: str) -> Any:
+    return request("GET", f"/repos/{repo}/contents/{path}", params={"ref": ref}, allow=(404,))
+
+
+def _parse_policy(raw: bytes, source: str, description: str) -> dict[str, Any]:
+    policy = json.loads(raw)
+    if not isinstance(policy, dict):
+        raise Refusal(f"{description} must contain a JSON object")
+    policy["_sha256"] = hashlib.sha256(raw).hexdigest()
+    policy["_source"] = source
+    return policy
+
+
 def _load_policy_file(policy_file: str) -> dict[str, Any]:
     try:
         raw = Path(policy_file).read_bytes()
-        policy = json.loads(raw)
+        return _parse_policy(raw, f"file:{policy_file}", f"Policy file {policy_file}")
     except OSError as exc:
         raise Refusal(f"Cannot read policy file {policy_file}") from exc
     except ValueError as exc:
         raise Refusal(f"Invalid JSON in policy file {policy_file}") from exc
-    policy_obj = _expect_dict(policy)
-    if policy_obj is None:
-        raise Refusal(f"Policy file {policy_file} must contain a JSON object")
-    policy_obj["_sha256"] = hashlib.sha256(raw).hexdigest()
-    policy_obj["_source"] = f"file:{policy_file}"
-    return policy_obj
-
-
-def _probe_policy(repo: str, ref: str) -> Any:
-    return request(
-        "GET",
-        f"/repos/{repo}/contents/governance/policy.json",
-        params={"ref": ref},
-        allow=(404,),
-    )
 
 
 def _load_bootstrap_policy_file(repo: str, policy_ref: str, policy_file: str) -> dict[str, Any]:
     """Load a local policy file only while the default branch has no policy."""
-    if _probe_policy(repo, policy_ref) is not None:
+    if _repository_file(repo, policy_ref, "governance/policy.json") is not None:
         raise Refusal(
             f"governance/policy.json already exists on {policy_ref}; "
             "--policy-file applies only to initial bootstrap"
@@ -366,28 +375,17 @@ def _load_bootstrap_policy_file(repo: str, policy_ref: str, policy_file: str) ->
 
 
 def load_policy(repo: str, ref: str) -> dict[str, Any]:
-    data = _probe_policy(repo, ref)
+    data = _repository_file(repo, ref, "governance/policy.json")
     if not data:
         raise Refusal(
             f"No governance/policy.json on {ref}; pass a trusted --policy-file to bootstrap"
         )
     raw = base64.b64decode(data["content"])
-    policy = json.loads(raw)
-    policy_obj = _expect_dict(policy)
-    if policy_obj is None:
-        raise Refusal(f"governance/policy.json on {ref} must contain a JSON object")
-    policy_obj["_sha256"] = hashlib.sha256(raw).hexdigest()
-    policy_obj["_source"] = ref
-    return policy_obj
+    return _parse_policy(raw, ref, f"governance/policy.json on {ref}")
 
 
 def verify_script(repo: str, ref: str) -> None:
-    data = request(
-        "GET",
-        f"/repos/{repo}/contents/governance/merge_gate.py",
-        params={"ref": ref},
-        allow=(404,),
-    )
+    data = _repository_file(repo, ref, "governance/merge_gate.py")
     if not data:
         print("warning: merge gate is not on the base branch; bootstrap mode", file=sys.stderr)
         return
@@ -398,21 +396,20 @@ def verify_script(repo: str, ref: str) -> None:
 
 
 def base_action_files(repo: str, ref: str) -> set[str]:
-    data = request(
-        "GET",
-        f"/repos/{repo}/contents/.github/scripts/dependabot-policy.json",
-        params={"ref": ref},
-        allow=(404,),
-    )
+    data = _repository_file(repo, ref, ".github/scripts/dependabot-policy.json")
     if not data or data.get("type") != "file":
         return set()
     try:
         policy = json.loads(base64.b64decode(data["content"]))
     except (ValueError, TypeError):
         return set()
-    policy_obj = _expect_dict(policy)
-    values = _expect_list(policy_obj.get("action_files")) if policy_obj is not None else None
-    return set(values) if values is not None else set()
+    return set(_expect_list(_dict_at(policy).get("action_files")) or [])
+
+
+# Change classification and diff coverage
+
+def _changed_names(file: dict[str, Any]) -> list[str]:
+    return [name for name in (file.get("filename"), file.get("previous_filename")) if name]
 
 
 def normalized(path: str) -> str:
@@ -445,8 +442,8 @@ def is_protected(path: str, extra: tuple[str, ...]) -> bool:
 
 
 def is_t0(file: dict[str, Any]) -> bool:
-    names = [name for name in (file.get("filename"), file.get("previous_filename")) if name]
-    return bool(names) and all(any(pattern.search(name) for pattern in PLAIN_DOC) for name in names)
+    names = _changed_names(file)
+    return bool(names) and all(PLAIN_DOC.search(name) for name in names)
 
 
 def same_action(lines: list[tuple[str, str]]) -> bool:
@@ -472,20 +469,17 @@ def action_repin(file: dict[str, Any], allowed: set[str]) -> bool:
             continue
         if line[:1] in ("+", "-"):
             changed.append((line[0], line[1:]))
-    if not changed or not all(ACTION_PIN.match(text) for _, text in changed):
-        return False
     return same_action(changed)
 
 
 def is_workflow(file: dict[str, Any]) -> bool:
-    names = [file.get("filename") or "", file.get("previous_filename") or ""]
-    return any(name.startswith(".github/workflows/") for name in names)
+    return any(name.startswith(".github/workflows/") for name in _changed_names(file))
 
 
 def classify(
     files: list[dict[str, Any]], verified_dependabot: bool, allowed_action_files: set[str], extra: tuple[str, ...]
 ) -> tuple[str, bool]:
-    names = [name for file in files for name in (file.get("filename"), file.get("previous_filename")) if name]
+    names = [name for file in files for name in _changed_names(file)]
     workflows = [file for file in files if is_workflow(file)]
     non_workflow = [name for name in names if not name.startswith(".github/workflows/")]
     fast_path = (
@@ -512,7 +506,11 @@ def classify(
         additions = file.get("additions") or 0
         deletions = file.get("deletions") or 0
         effective_diff += additions + deletions
-        if file.get("status") == "added" and not TEST_SOURCE_PATH.search(fname) and additions > DEFAULT_MAX_T1_DIFF_LINES:
+        if (
+            file.get("status") == "added"
+            and not TEST_SOURCE_PATH.search(fname)
+            and additions > DEFAULT_MAX_T1_DIFF_LINES
+        ):
             return "T2", False
     if effective_diff > DEFAULT_MAX_T1_DIFF_LINES:
         return "T2", False
@@ -532,11 +530,7 @@ def scan_secrets(files: list[dict[str, Any]]) -> list[str]:
                 continue
             text = line[1:]
             for pattern in SECRET_PATTERNS:
-                match = next(
-                    (found for found in pattern.finditer(text) if not SECRET_ALLOW.search(found.group(0))),
-                    None,
-                )
-                if match:
+                if any(not SECRET_ALLOW.search(match.group()) for match in pattern.finditer(text)):
                     hits.append(f"{file.get('filename')}: {pattern.pattern}")
                     break
     return hits
@@ -610,23 +604,24 @@ def dependabot_head(
     head: str | None = None,
     comparison: dict[str, Any] | None = None,
 ) -> bool:
-    comparison_obj = _expect_dict(comparison)
-    if comparison_obj is not None and "commits" in comparison_obj:
+    comparison_obj = _dict_at(comparison)
+    total = None
+    if "commits" in comparison_obj:
         commits = _expect_list(comparison_obj.get("commits"))
         total = comparison_obj.get("total_commits")
-        if commits is None or not commits or len(commits) >= 250:
-            return False
-        if total is not None and _expect_nonneg_int(total) != len(commits):
-            return False
     else:
         commits = paginate(f"/repos/{repo}/pulls/{number}/commits")
-        if not commits or len(commits) >= 250:
-            return False
+    if not commits or len(commits) >= 250:
+        return False
+    if total is not None and _expect_nonneg_int(total) != len(commits):
+        return False
     last_commit = _expect_dict(commits[-1])
     if head is not None and (last_commit is None or last_commit.get("sha") != head):
         return False
     return all(_is_verified_dependabot_commit(commit) for commit in commits)
 
+
+# AI review receipts
 
 def _parse_review_payload(marker_index: int, raw: str) -> dict[str, Any] | None:
     try:
@@ -674,31 +669,17 @@ def _parse_iso_timestamp(value: Any) -> dt.datetime | None:
 
 
 def _receipt_unresolved(review: dict[str, Any]) -> bool | None:
-    has_flag: bool | None = None
-    count_flag: bool | None = None
-    if "has_unresolved_findings" in review:
-        has_flag = _expect_bool(review.get("has_unresolved_findings"))
-        if has_flag is None:
-            return None
-    if "unresolved_findings" in review:
-        raw_count = review.get("unresolved_findings")
-        bool_count = _expect_bool(raw_count)
-        if bool_count is not None:
-            count_flag = bool_count
-        else:
-            int_count = _expect_nonneg_int(raw_count)
-            if int_count is None:
-                return None
-            count_flag = int_count > 0
-    if has_flag is not None and count_flag is not None:
-        return has_flag if has_flag == count_flag else None
-    return has_flag if has_flag is not None else count_flag
-
-
-def _receipt_unresolved_count(review: dict[str, Any]) -> int | None:
-    if "unresolved_findings" not in review:
+    """Missing, malformed or conflicting evidence cannot establish a clean review."""
+    flag = _expect_bool(review.get("has_unresolved_findings"))
+    if flag is None and "has_unresolved_findings" in review:
         return None
-    return _expect_nonneg_int(review.get("unresolved_findings"))
+    if "unresolved_findings" not in review:
+        return flag
+    count = review["unresolved_findings"]
+    if not isinstance(count, bool) and _expect_nonneg_int(count) is None:
+        return None
+    unresolved = bool(count)
+    return unresolved if flag is None or flag == unresolved else None
 
 
 def _extract_receipt_markers(body: str) -> list[tuple[int, str | None]]:
@@ -715,70 +696,61 @@ def _extract_receipt_markers(body: str) -> list[tuple[int, str | None]]:
     return matches
 
 
-def _severity_from_body(body: str) -> tuple[int | None, int, bool]:
-    """Return (worst_level, matched_count, has_unclassified_bullet)."""
-    worst: int | None = None
-    count = 0
-    for pattern in (BODY_BRACKET_SEVERITY_RE, BODY_DOT_SEVERITY_RE, BODY_BADGE_SEVERITY_RE):
-        for match in pattern.finditer(body):
-            level = SEVERITY_LEVELS.get(match.group(1).upper())
-            if level is not None:
-                count += 1
-                if worst is None or level < worst:
-                    worst = level
-    unclassified_bullet = False
-    for line in body.splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith(("- ", "* ")):
-            if not any(
-                p.search(stripped)
-                for p in (BODY_BRACKET_SEVERITY_RE, BODY_DOT_SEVERITY_RE, BODY_BADGE_SEVERITY_RE)
-            ):
-                unclassified_bullet = True
-                break
-    return worst, count, unclassified_bullet
+def _severity_level(value: Any) -> int | None:
+    return SEVERITY_LEVELS.get(value.strip().upper()) if isinstance(value, str) else None
 
 
-def _marker_severity(review: dict[str, Any]) -> tuple[int | None, bool, bool, bool, int]:
-    """Return (worst_level, has_unclassified, has_max_severity, has_findings_list, findings_count)."""
-    worst: int | None = None
-    unclassified = False
-    has_max_severity = False
-    has_findings_list = False
-    findings_count = 0
-    if "max_severity" in review and review.get("max_severity") is not None:
-        raw_max = review.get("max_severity")
-        level = SEVERITY_LEVELS.get(raw_max.strip().upper()) if isinstance(raw_max, str) else None
-        if level is None:
-            unclassified = True
-        else:
-            has_max_severity = True
-            worst = level
-    if "findings" in review and review.get("findings") is not None:
-        has_findings_list = True
-        findings = review.get("findings")
-        if not isinstance(findings, list):
-            unclassified = True
-        else:
-            for finding in findings:
-                raw_sev = finding.get("severity") if isinstance(finding, dict) else None
-                level = SEVERITY_LEVELS.get(raw_sev.strip().upper()) if isinstance(raw_sev, str) else None
-                if level is None:
-                    unclassified = True
-                else:
-                    findings_count += 1
-                    if worst is None or level < worst:
-                        worst = level
-    return worst, unclassified, has_max_severity, has_findings_list, findings_count
+def _body_levels(body: str) -> list[int]:
+    found = [SEVERITY_LEVELS.get(match.group(1).upper()) for pattern in BODY_SEVERITIES for match in pattern.finditer(body)]
+    return [level for level in found if level is not None]
+
+
+def _every_bullet_classified(body: str) -> bool:
+    return all(
+        any(pattern.search(line) for pattern in BODY_SEVERITIES)
+        for line in body.splitlines() if line.lstrip().startswith(("- ", "* "))
+    )
+
+
+def _only_advisory_findings(review: dict[str, Any], body: str, blocking_severity: str) -> bool:
+    """Require complete severity evidence and honor the worst level from either source."""
+    threshold = SEVERITY_LEVELS.get(blocking_severity, SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY])
+    maximum, findings = review.get("max_severity"), review.get("findings")
+    if findings is not None and not isinstance(findings, list):
+        return False
+    body_levels = _body_levels(body)
+    levels: list[int | None] = [*body_levels, *(_severity_level(_dict_at(item).get("severity")) for item in findings or [])]
+    if maximum is not None:
+        levels.append(_severity_level(maximum))
+    if any(level is None or level <= threshold for level in levels):
+        return False
+
+    # A valid maximum covers all findings. When a list is provided, prose
+    # cannot fill gaps in it. Otherwise every bullet must be classified.
+    if maximum is not None:
+        return True
+    expected = _expect_nonneg_int(review.get("unresolved_findings")) or 1
+    if findings is not None:
+        return len(findings) >= expected
+    return len(body_levels) >= expected and _every_bullet_classified(body)
+
+
+def _policy_choice(policy: dict[str, Any] | None, key: str, choices: frozenset[str], default: str) -> str:
+    value = _dict_at(policy).get(key)
+    if value is None:
+        return default
+    text = _expect_str(value, strip=True)
+    if text not in choices:
+        raise Refusal(f"Invalid {key} in governance policy")
+    return text
 
 
 def policy_blocking_severity(policy: dict[str, Any] | None) -> str:
-    if not isinstance(policy, dict) or policy.get("blocking_severity") is None:
-        return DEFAULT_BLOCKING_SEVERITY
-    raw = _expect_str(policy.get("blocking_severity"), non_empty=True, strip=True)
-    if raw is None or raw not in BLOCKING_LEVELS:
-        raise Refusal("Invalid blocking_severity in governance policy")
-    return raw
+    return _policy_choice(policy, "blocking_severity", BLOCKING_LEVELS, DEFAULT_BLOCKING_SEVERITY)
+
+
+def policy_ai_review_mode(policy: dict[str, Any] | None) -> str:
+    return _policy_choice(policy, "ai_review", AI_REVIEW_MODES, "required")
 
 
 def _normalize_login_providers(raw: str | tuple[str, ...]) -> tuple[str, ...]:
@@ -799,20 +771,6 @@ def _resolve_receipt_provider(
     if len(allowed_login_providers) == 1:
         return allowed_login_providers[0], None
     return None, f"AI review receipt is missing provider for comment author {expected_label}"
-
-
-def _predated_receipt_provider(
-    matches: list[tuple[int, str | None]],
-    allowed_indices: tuple[int, ...],
-    allowed_login_providers: tuple[str, ...],
-) -> str | None:
-    if len(matches) != 1 or matches[0][0] not in allowed_indices or matches[0][1] is None:
-        return None
-    review = _parse_review_payload(matches[0][0], matches[0][1])
-    if not review:
-        return None
-    provider, _ = _resolve_receipt_provider(review, allowed_login_providers)
-    return provider
 
 
 def _judge_provider_receipt(
@@ -856,31 +814,10 @@ def _judge_provider_receipt(
         coverage = _expect_str(raw_coverage, strip=True)
         if coverage is None or coverage.lower() not in COMPLETE_COVERAGE:
             return "failure", "AI review coverage is incomplete", True, True, resolved_provider
-    if unresolved is True:
-        marker_level, marker_unclassified, has_max_severity, has_findings_list, findings_count = _marker_severity(review)
-        if marker_unclassified:
-            return "failure", "AI review still has unresolved findings on this head", True, True, resolved_provider
-        body_level, body_count, body_unclassified_bullet = _severity_from_body(body)
-        expected_count = _receipt_unresolved_count(review)
-        structured_complete = has_max_severity or (
-            findings_count > 0 and (expected_count is None or findings_count >= expected_count)
-        )
-        body_complete = (
-            not has_max_severity
-            and not has_findings_list
-            and not body_unclassified_bullet
-            and body_count > 0
-            and (expected_count is None or (expected_count > 0 and body_count >= expected_count))
-        )
-        if not (structured_complete or body_complete):
-            return "failure", "AI review still has unresolved findings on this head", True, True, resolved_provider
-        levels = [s for s in (marker_level, body_level) if s is not None]
-        severity = min(levels) if levels else None
-        threshold = SEVERITY_LEVELS.get(blocking_severity, SEVERITY_LEVELS[DEFAULT_BLOCKING_SEVERITY])
-        if severity is not None and severity > threshold:
-            return "success", f"{resolved_provider} reviewed this head with advisory findings only", True, True, resolved_provider
+    if unresolved and not _only_advisory_findings(review, body, blocking_severity):
         return "failure", "AI review still has unresolved findings on this head", True, True, resolved_provider
-    return "success", f"{resolved_provider} reviewed this head with no unresolved findings", True, True, resolved_provider
+    summary = "advisory findings only" if unresolved else "no unresolved findings"
+    return "success", f"{resolved_provider} reviewed this head with {summary}", True, True, resolved_provider
 
 
 class _ProviderReceipt(NamedTuple):
@@ -896,11 +833,11 @@ class _ProviderReceipt(NamedTuple):
 
     @property
     def priority_key(self) -> tuple[int, dt.datetime, str, int, int]:
-        return (self.head_rank, self.parsed_ts, self.updated_at, self.cid, self.seq_idx)
+        return (self.head_rank, *self.order_key)
 
     @property
     def order_key(self) -> tuple[dt.datetime, str, int, int]:
-        return (self.parsed_ts, self.updated_at, self.cid, self.seq_idx)
+        return (*self.time_key, self.cid, self.seq_idx)
 
     @property
     def time_key(self) -> tuple[dt.datetime, str]:
@@ -918,10 +855,13 @@ def _judge_comment_markers(
     parsed_ts_opt: dt.datetime | None,
     blocking_severity: str,
 ) -> tuple[str, str, bool | None, bool, str | None]:
+    valid_marker = len(matches) == 1 and matches[0][0] in allowed_indices
+    marker_index, payload_raw = matches[0] if valid_marker else (-1, None)
     if base_changed_at is not None and (parsed_ts_opt is None or parsed_ts_opt < base_changed_at):
-        provider = _predated_receipt_provider(matches, allowed_indices, allowed_login_providers)
+        # Even a stale receipt needs attribution when several providers share a bot.
+        review = _parse_review_payload(marker_index, payload_raw) if payload_raw is not None else None
+        provider = _resolve_receipt_provider(review, allowed_login_providers)[0] if review else None
         return "pending", "AI review predates pull request base change", False, True, provider
-    marker_index, payload_raw = (-1, None) if len(matches) > 1 or matches[0][0] not in allowed_indices else matches[0]
     return _judge_provider_receipt(
         allowed_login_providers, marker_index, payload_raw, head, body=body, blocking_severity=blocking_severity
     )
@@ -997,24 +937,17 @@ def _select_provider_verdict(latest_by_provider: dict[str, _ProviderReceipt]) ->
     pending_head = [e for e in judged if e.on_head is True and e.state == "pending"]
 
     if passing_head:
-        max_pass_ts = max(e.time_key for e in passing_head)
+        # An equally recent ambiguous receipt takes precedence over a pass.
+        cutoff = passing_head[0].time_key
         for entry in judged:
-            if entry.on_head is None and entry.time_key >= max_pass_ts:
+            if entry.on_head is None and entry.time_key >= cutoff:
                 return entry.state, entry.note
         for entry in judged:
-            if not entry.provider_ok and entry.on_head is not None and entry.time_key >= max_pass_ts:
+            if not entry.provider_ok and entry.on_head is not None and entry.time_key >= cutoff:
                 return entry.state, entry.note
-        if failing_head:
-            return failing_head[0].state, failing_head[0].note
-        if pending_head:
-            return pending_head[0].state, pending_head[0].note
-        return passing_head[0].state, passing_head[0].note
 
-    if failing_head:
-        return failing_head[0].state, failing_head[0].note
-    if pending_head:
-        return pending_head[0].state, pending_head[0].note
-    return judged[0].state, judged[0].note
+    winner = (failing_head or pending_head or passing_head or judged)[0]
+    return winner.state, winner.note
 
 
 def ai_review_verdict(
@@ -1058,62 +991,35 @@ def codex_verdict(
     )
 
 
-def policy_ai_review_mode(policy: dict[str, Any] | None) -> str:
-    if not isinstance(policy, dict) or policy.get("ai_review") is None:
-        return "required"
-    raw = _expect_str(policy.get("ai_review"), non_empty=True, strip=True)
-    if raw is None or raw not in AI_REVIEW_MODES:
-        raise Refusal("Invalid ai_review in governance policy")
-    return raw
-
-
 def policy_review_providers(policy: dict[str, Any]) -> set[str]:
     if policy_ai_review_mode(policy) == "advisory":
         return set()
     if policy.get("codex_required", True) is True:
         return {"codex"}
-    configured = _expect_list(policy.get("ai_review_providers"))
-    if configured is None:
-        return set()
-    providers: set[str] = set()
-    for entry in configured:
-        name = _expect_str(entry, non_empty=True, strip=True)
-        if name is not None and name.lower() in ALL_REVIEW_PROVIDERS:
-            providers.add(name.lower())
-    return providers
+    configured = _clean_strings(policy.get("ai_review_providers"))
+    return {name.lower() for name in configured} & ALL_REVIEW_PROVIDERS
 
 
 _UNSET = object()
 
 
-def _clean_logins(configured: Any) -> set[str]:
-    entries = _expect_list(configured)
-    if entries is None:
-        return set()
-    cleaned: set[str] = set()
-    for login in entries:
-        text = _expect_str(login, non_empty=True, strip=True)
-        if text is not None:
-            cleaned.add(text)
-    return cleaned
+def _clean_strings(configured: Any) -> set[str]:
+    entries = _expect_list(configured) or []
+    return {text for item in entries if (text := _expect_str(item, strip=True))}
 
 
 def policy_agent_logins(policy: dict[str, Any] | None) -> set[str]:
-    policy_obj = _expect_dict(policy)
-    if policy_obj is None:
-        return set()
+    policy_obj = _dict_at(policy)
     configured = _expect_list(policy_obj.get("agent_logins"))
     if configured is None:
         configured = _expect_list(policy_obj.get("approved_agent_logins"))
-    return _clean_logins(configured)
+    return _clean_strings(configured)
 
 
 def _valid_verdict_signers(policy: dict[str, Any] | None) -> set[str]:
     """Return GitHub logins accepted by audit() as merge verdict signers."""
-    policy_obj = _expect_dict(policy)
-    if policy_obj is None:
-        return set()
-    signers = _clean_logins(policy_obj.get("verdict_signers"))
+    policy_obj = _dict_at(policy)
+    signers = _clean_strings(policy_obj.get("verdict_signers"))
     owner = _expect_str(policy_obj.get("owner_login"), non_empty=True, strip=True)
     if owner is not None:
         signers.add(owner)
@@ -1127,8 +1033,8 @@ def _authenticated_caller() -> Any:
     except ApiError as exc:
         if exc.status != 403:
             raise
-    data = _expect_dict(request("POST", "/graphql", body={"query": "query { viewer { login } }"})) or {}
-    return (_expect_dict(data.get("data")) or {}).get("viewer")
+    data = request("POST", "/graphql", body={"query": "query { viewer { login } }"})
+    return _dict_at(data, "data").get("viewer")
 
 
 def _require_verdict_signer(policy: dict[str, Any] | None) -> str:
@@ -1141,8 +1047,7 @@ def _require_verdict_signer(policy: dict[str, Any] | None) -> str:
         raise Refusal(
             f"Cannot verify authenticated GitHub caller ({diagnostic(exc)}); refusing merge"
         ) from exc
-    caller_obj = _expect_dict(caller)
-    caller_login = _expect_str(caller_obj.get("login") if caller_obj is not None else None, non_empty=True, strip=True)
+    caller_login = _expect_str(_dict_at(caller).get("login"), non_empty=True, strip=True)
     if caller_login is None:
         raise Refusal("Cannot identify authenticated GitHub caller; refusing merge")
     if caller_login not in signers:
@@ -1203,38 +1108,23 @@ def branch_activities(activity_repo: str, head_ref: str) -> list[dict[str, Any]]
         cursor = next_cursor
 
 
-def _live_label_from_events(
-    repo: str, number: int, owner: str, agent_logins: set[str] | None
-) -> str | None:
-    events = paginate(f"/repos/{repo}/issues/{number}/events")
-    latest: dict[str, dict[str, Any]] = {}
-    for event in events:
-        event_obj = _expect_dict(event)
-        if event_obj is None:
-            continue
-        name = _dict_at(event_obj, "label").get("name")
-        if event_obj.get("event") in ("labeled", "unlabeled") and name in ("owner-approved", "agent-approved"):
-            latest[name] = event_obj
-    for name in ("owner-approved", "agent-approved"):
-        event = latest.get(name)
-        if event and _valid_clearing_actor(name, event, owner, agent_logins):
-            return name
-    return None
+CLEARING_LABELS = ("owner-approved", "agent-approved")
+LABEL_RESETS = ("committed", "head_ref_force_pushed", "head_ref_restored", "reopened", "base_ref_changed")
 
 
-def _latest_timeline_labels(timeline: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _latest_labels(
+    timeline: list[dict[str, Any]], reset_events: tuple[str, ...] = ()
+) -> dict[str, dict[str, Any]]:
     latest: dict[str, dict[str, Any]] = {}
-    reset_events = ("committed", "head_ref_force_pushed", "head_ref_restored", "reopened", "base_ref_changed")
-    for event in timeline:
-        event_obj = _expect_dict(event)
-        if event_obj is None:
+    for event_obj in timeline:
+        if not isinstance(event_obj, dict):
             continue
         kind = event_obj.get("event")
         if kind in reset_events:
             latest.clear()
             continue
         name = _dict_at(event_obj, "label").get("name")
-        if kind in ("labeled", "unlabeled") and name in ("owner-approved", "agent-approved"):
+        if kind in ("labeled", "unlabeled") and name in CLEARING_LABELS:
             latest[name] = event_obj
     return latest
 
@@ -1250,16 +1140,17 @@ def _status_matches_clearing_event(
         return False
     expected = f"{name} for PR {number} at event {event_id} on this head"
     for status in statuses:
-        if (
+        if not (
             status.get("context") == "clearing-label"
             and status.get("state") == "success"
             and _dict_at(status, "creator").get("login") == ACTIONS_BOT
             and status.get("description") == expected
         ):
-            if base_changed_at is not None:
-                status_ts = _parse_iso_timestamp(status.get("updated_at") or status.get("created_at"))
-                if status_ts is None or status_ts < base_changed_at:
-                    continue
+            continue
+        if base_changed_at is None:
+            return True
+        status_ts = _parse_iso_timestamp(status.get("updated_at") or status.get("created_at"))
+        if status_ts is not None and status_ts >= base_changed_at:
             return True
     return False
 
@@ -1286,6 +1177,15 @@ def _activity_matches_head(activities: Any, head: str, event_ts: dt.datetime) ->
     )
 
 
+def _live_label_from_events(repo: str, number: int, owner: str, agent_logins: set[str] | None) -> str | None:
+    """Without the pull request there is no head timeline to apply reset events to."""
+    latest = _latest_labels(paginate(f"/repos/{repo}/issues/{number}/events"))
+    for name in CLEARING_LABELS:
+        if name in latest and _valid_clearing_actor(name, latest[name], owner, agent_logins):
+            return name
+    return None
+
+
 def live_label(
     repo: str,
     number: int,
@@ -1298,7 +1198,7 @@ def live_label(
         return _live_label_from_events(repo, number, owner, agent_logins)
 
     present = {(lbl.get("name") or "") for lbl in (pull.get("labels") or [])}
-    if not (present & {"owner-approved", "agent-approved"}):
+    if present.isdisjoint(CLEARING_LABELS):
         return None
     head_info = _dict_at(pull, "head")
     head = head_info.get("sha") or ""
@@ -1307,13 +1207,13 @@ def live_label(
     if timeline is None:
         timeline = paginate(f"/repos/{repo}/issues/{number}/timeline")
     base_changed_at = _base_change_cutoff(timeline)
-    latest = _latest_timeline_labels(timeline)
+    latest = _latest_labels(timeline, LABEL_RESETS)
 
     statuses: list[dict[str, Any]] | None = None
     activities: Any = _UNSET
     head_repo = _dict_at(head_info, "repo").get("full_name") or ""
     head_ref = head_info.get("ref") or ""
-    for name in ("owner-approved", "agent-approved"):
+    for name in CLEARING_LABELS:
         if name not in present:
             continue
         event = latest.get(name)
@@ -1335,6 +1235,8 @@ def live_label(
     return None
 
 
+# Base branch, CI and Git tree evidence
+
 def head_comparison(repo: str, base: str, head: str) -> tuple[bool, str, dict[str, Any]]:
     branch = request("GET", f"/repos/{repo}/branches/{urllib.parse.quote(base, safe='')}")
     base_head = branch["commit"]["sha"]
@@ -1351,12 +1253,16 @@ def head_contains_base(repo: str, base: str, head: str) -> tuple[bool, str]:
 def base_drift_matters(repo: str, base_head: str, comparison: dict[str, Any] | None, files: list[Any]) -> bool:
     """Same rule as `isBaseDriftRelevant` in pr-governance/scripts/gate.cjs; unclear evidence matters."""
     fork = _expect_sha40(_dict_at(comparison or {}, "merge_base_commit").get("sha"))
-    drift = _expect_dict(request("GET", f"/repos/{repo}/compare/{fork}...{base_head}", allow=(404, 422)) if fork else None)
-    moved = _expect_list(drift.get("files")) if drift is not None and drift.get("status") == "ahead" else None
+    if not fork:
+        return True
+    drift = _dict_at(request("GET", f"/repos/{repo}/compare/{fork}...{base_head}", allow=(404, 422)))
+    if drift.get("status") != "ahead":
+        return True
+    moved = _expect_list(drift.get("files"))
     if not files or not moved or len(moved) >= 300 or any(_expect_dict(item) is None for item in moved):
         return True
     base_paths, own_paths = (
-        {str(item[key]) for item in group for key in ("filename", "previous_filename") if item.get(key)}
+        {str(name) for item in group for name in _changed_names(item)}
         for group in (moved, files)
     )
     if base_paths & own_paths or "governance/merge_gate.py" in base_paths:
@@ -1428,15 +1334,9 @@ def checks_state(repo: str, sha: str) -> list[tuple[str, str, int | None]]:
 
 
 def required_contexts(policy: dict[str, Any], verified_dependabot: bool) -> list[str]:
-    names = policy.get("dependabot_required_checks" if verified_dependabot else "required_checks")
-    if not names:
-        names = policy.get("required_checks")
-    result: list[str] = []
-    for name in names or []:
-        text = _expect_str(name, non_empty=True)
-        if text is not None:
-            result.append(text)
-    return result
+    names = policy.get("dependabot_required_checks") if verified_dependabot else None
+    names = names or policy.get("required_checks") or []
+    return [name for name in names if isinstance(name, str) and name]
 
 
 def applicable_contexts(
@@ -1446,19 +1346,14 @@ def applicable_contexts(
     skipped = _expect_dict(policy.get("ci_skipped_checks"))
     if skipped is None:
         return required
-    names = {
-        name
-        for file in files
-        for name in (file.get("filename"), file.get("previous_filename"))
-        if name
-    }
+    names = {name for file in files for name in _changed_names(file)}
     if not names:
         return required
     for context, patterns in skipped.items():
         pattern_list = _expect_list(patterns)
         if context not in required or pattern_list is None:
             continue
-        globs = [text for text in (_expect_str(p) for p in pattern_list) if text is not None]
+        globs = [pattern for pattern in pattern_list if isinstance(pattern, str)]
         # A workflow's paths-ignore filter only skips a context when every
         # changed file matches; one source file still runs it.
         if globs and all(any(fnmatch.fnmatch(name, glob) for glob in globs) for name in names):
@@ -1525,8 +1420,6 @@ def _resolve_tree_mode(
             )
             indexed = _index_tree_entries(data_obj.get("tree")) if data_obj is not None else None
             tree_cache[current_sha] = indexed
-            if indexed is None:
-                return False, False
         entries = tree_cache[current_sha]
         if entries is None:
             return False, False
@@ -1584,15 +1477,27 @@ def symlink_entries(
     return flagged, True
 
 
+# Evaluation and merge-time revalidation
+
 def _review_verdict_for_policy(
     repo: str, number: int, head: str, providers: set[str],
-    base_changed_at: dt.datetime | None, blocking_severity: str = DEFAULT_BLOCKING_SEVERITY,
+    policy: dict[str, Any], timeline: list[dict[str, Any]] | None,
 ) -> tuple[str, str]:
+    cutoff = _base_change_cutoff(timeline)
+    severity = policy_blocking_severity(policy)
     if providers == {"codex"}:
-        return codex_verdict(repo, number, head, base_changed_at=base_changed_at, blocking_severity=blocking_severity)
+        return codex_verdict(repo, number, head, base_changed_at=cutoff, blocking_severity=severity)
     return ai_review_verdict(
-        repo, number, head, allowed_providers=providers,
-        base_changed_at=base_changed_at, blocking_severity=blocking_severity,
+        repo, number, head, allowed_providers=providers, base_changed_at=cutoff, blocking_severity=severity
+    )
+
+
+def _policy_label(
+    repo: str, number: int, pull: dict[str, Any], policy: dict[str, Any], timeline: list[dict[str, Any]] | None
+) -> str | None:
+    return live_label(
+        repo, number, policy.get("owner_login", ""), pull=pull,
+        agent_logins=policy_agent_logins(policy), timeline=timeline,
     )
 
 
@@ -1724,20 +1629,14 @@ def _evaluate_checks(
     if not required:
         return "missing", [], "", ["CI is required but no applicable context remains"]
     missing, unsettled, pending, failing = check_results(repo, head, required)
-    reasons: list[str] = []
-    if missing:
-        reasons.append("CI did not report required contexts: " + ", ".join(missing[:5]))
-    if unsettled:
-        reasons.append("CI has not succeeded: " + ", ".join(unsettled[:5]))
-    if pending:
-        reasons.append("CI is still running: " + ", ".join(pending[:5]))
-    if failing:
-        reasons.append("CI is not successful: " + ", ".join(failing[:5]))
-    checks = (
-        "pending" if pending and not (missing or unsettled or failing)
-        else "failure" if (missing or unsettled or failing)
-        else "success"
+    problems = (
+        ("CI did not report required contexts", missing),
+        ("CI has not succeeded", unsettled),
+        ("CI is still running", pending),
+        ("CI is not successful", failing),
     )
+    reasons = [f"{message}: {', '.join(names[:5])}" for message, names in problems if names]
+    checks = "failure" if missing or unsettled or failing else "pending" if pending else "success"
     checks_note = (
         "The merge entry is not on the default branch yet; the contexts come from "
         "the trusted --policy-file"
@@ -1768,8 +1667,9 @@ def _evaluate_diff_and_tree(
         )
     if not tree_ok:
         reasons.append("Cannot verify Git tree modes for changed files")
-    _hydrate_zero_change_sizes(repo, files, set(symlinks))
-    _hydrate_truncated_patches(repo, base_head, head, files, set(symlinks))
+    symlink_set = set(symlinks)
+    _hydrate_zero_change_sizes(repo, files, symlink_set)
+    _hydrate_truncated_patches(repo, base_head, head, files, symlink_set)
     return base_head, comparison, files, symlinks, tree_ok, reasons
 
 
@@ -1791,40 +1691,34 @@ def _evaluate_review_and_label(
         if (needs_review or tier == "T2")
         else None
     )
-    base_changed_at = _base_change_cutoff(timeline) if timeline is not None else None
+    codex_state = "skipped"
     if needs_review:
-        codex_state, codex_note = _review_verdict_for_policy(
-            repo,
-            number,
-            head,
-            providers,
-            base_changed_at,
-            blocking_severity=policy_blocking_severity(policy),
-        )
-    else:
-        codex_state, codex_note = "skipped", "Not required for this change"
-    if codex_state not in ("success", "skipped"):
-        reasons.append(codex_note)
-    agent_logins = policy_agent_logins(policy)
-    label = (
-        live_label(
-            repo,
-            number,
-            policy.get("owner_login", ""),
-            pull=pull,
-            agent_logins=agent_logins,
-            timeline=timeline,
-        )
-        if tier == "T2"
-        else None
-    )
-    if tier == "T2" and label is None:
+        codex_state, note = _review_verdict_for_policy(repo, number, head, providers, policy, timeline)
+        if codex_state not in ("success", "skipped"):
+            reasons.append(note)
+    if tier != "T2":
+        return codex_state, providers, None, reasons
+
+    label = _policy_label(repo, number, pull, policy, timeline)
+    if label is None:
         reasons.append("Protected paths need a live owner-approved or agent-approved label")
-    if tier == "T2" and policy.get("require_owner_label_for_protected") and label != "owner-approved":
+    if policy.get("require_owner_label_for_protected") and label != "owner-approved":
         reasons.append("This repository requires owner-approved for protected paths")
-    if tier == "T2" and not verified_dependabot and not complete_template(pull.get("body") or ""):
+    if not verified_dependabot and not complete_template(pull.get("body") or ""):
         reasons.append("Fill in the AI, What changed and How verified sections")
     return codex_state, providers, label, reasons
+
+
+def _scan_diff(files: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    reasons = []
+    hits = scan_secrets(files)
+    if hits:
+        reasons.append("Possible secret in the diff: " + "; ".join(sorted(set(hits))[:5]))
+    unscanned = [file.get("filename") for file in files if not complete_patch(file)]
+    unscannable = unscanned_text(files)
+    if unscannable:
+        reasons.append("Cannot scan text changes without a diff: " + ", ".join(unscannable[:5]))
+    return unscanned, reasons
 
 
 def evaluate(repo: str, number: int, policy_file: str | None = None) -> tuple[dict[str, Any], list[str]]:
@@ -1857,14 +1751,8 @@ def evaluate(repo: str, number: int, policy_file: str | None = None) -> tuple[di
     )
     reasons.extend(review_reasons)
 
-    hits = scan_secrets(files)
-    if hits:
-        reasons.append("Possible secret in the diff: " + "; ".join(sorted(set(hits))[:5]))
-    unscanned = [file.get("filename") for file in files if not complete_patch(file)]
-    unscannable = unscanned_text(files)
-    if unscannable:
-        reasons.append("Cannot scan text changes without a diff: " + ", ".join(unscannable[:5]))
-
+    unscanned, scan_reasons = _scan_diff(files)
+    reasons.extend(scan_reasons)
     checks, required, checks_note, check_reasons = _evaluate_checks(
         repo, head, policy, verified_dependabot, files, bootstrap
     )
@@ -1923,23 +1811,19 @@ def _revalidate_with_policy(
         raise Refusal("Base advanced since the verdict; re-run the gate")
     if shared_head(repo, verdict["pr"], verdict["head_sha"]):
         raise Refusal("Another open pull request now shares this head; re-run the gate")
+    _revalidate_evidence(repo, pull, policy, verdict)
+    return policy
+
+
+def _revalidate_evidence(
+    repo: str, pull: dict[str, Any], policy: dict[str, Any], verdict: dict[str, Any]
+) -> None:
+    number, head = verdict["pr"], verdict["head_sha"]
     needs_label = verdict.get("tier") == "T2"
     needs_review = verdict.get("codex") not in (None, "skipped")
-    timeline = (
-        paginate(f"/repos/{repo}/issues/{verdict['pr']}/timeline")
-        if (needs_label or needs_review)
-        else None
-    )
-    base_changed_at = _base_change_cutoff(timeline) if timeline is not None else None
+    timeline = paginate(f"/repos/{repo}/issues/{number}/timeline") if needs_label or needs_review else None
     if needs_label:
-        live = live_label(
-            repo,
-            verdict["pr"],
-            policy.get("owner_login", ""),
-            pull=pull,
-            agent_logins=policy_agent_logins(policy),
-            timeline=timeline,
-        )
+        live = _policy_label(repo, number, pull, policy, timeline)
         if live != verdict.get("label"):
             raise Refusal("Clearing label changed since the verdict; re-run the gate")
     if needs_review:
@@ -1949,22 +1833,13 @@ def _revalidate_with_policy(
         expected_providers = verdict.get("review_providers")
         if expected_providers is not None and sorted(providers) != sorted(expected_providers):
             raise Refusal("AI review providers changed since the verdict; re-run the gate")
-        state, note = _review_verdict_for_policy(
-            repo,
-            verdict["pr"],
-            verdict["head_sha"],
-            providers,
-            base_changed_at,
-            blocking_severity=policy_blocking_severity(policy),
-        )
+        state, note = _review_verdict_for_policy(repo, number, head, providers, policy, timeline)
         if state != "success":
             raise Refusal(f"AI review is no longer valid: {note}; re-run the gate")
     if policy.get("require_checks", True) and verdict.get("required_checks"):
         required = verdict["required_checks"]
-        missing, unsettled, pending, failing = check_results(repo, verdict["head_sha"], required)
-        if missing or unsettled or pending or failing:
+        if any(check_results(repo, head, required)):
             raise Refusal("CI evidence changed since the verdict; re-run the gate")
-    return policy
 
 
 def revalidate(repo: str, verdict: dict[str, Any], policy_file: str | None = None) -> None:
@@ -2027,6 +1902,8 @@ def merge(repo: str, verdict: dict[str, Any], policy_file: str | None = None) ->
                 )
     return result
 
+
+# Audit of branch history
 
 def _resolve_commit(repo: str, sha: str, indexed: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     commit = indexed.get(sha)
@@ -2143,39 +2020,36 @@ def _audit_force_pushes(
     return findings
 
 
+# Rebase evidence from commit metadata, patches and Git trees
+
 def _rebased_commit_matches(step_commit: dict[str, Any], pr_commit: dict[str, Any]) -> bool:
     step_sha = _expect_str(step_commit.get("sha"), non_empty=True)
     pr_sha = _expect_str(pr_commit.get("sha"), non_empty=True)
     if step_sha is not None and step_sha == pr_sha:
         return True
-    step_meta = _expect_dict(step_commit.get("commit"))
-    pr_meta = _expect_dict(pr_commit.get("commit"))
-    if step_meta is None or pr_meta is None:
+    step_meta = _dict_at(step_commit, "commit")
+    pr_meta = _dict_at(pr_commit, "commit")
+    message = _expect_str(pr_meta.get("message"), non_empty=True)
+    if message is None or _expect_str(step_meta.get("message")) != message:
         return False
-    step_message = _expect_str(step_meta.get("message"))
-    pr_message = _expect_str(pr_meta.get("message"), non_empty=True)
-    if step_message is None or pr_message is None or step_message != pr_message:
-        return False
-    step_author = _expect_dict(step_meta.get("author"))
-    pr_author = _expect_dict(pr_meta.get("author"))
-    if step_author is None or pr_author is None:
-        return False
-    pr_email = _expect_str(pr_author.get("email"), non_empty=True)
-    if pr_email is None or step_author.get("email") != pr_email:
-        return False
-    pr_date = _expect_str(pr_author.get("date"), non_empty=True)
-    if pr_date is None or step_author.get("date") != pr_date:
-        return False
-    pr_name = _expect_str(pr_author.get("name"), non_empty=True)
-    if pr_name is not None and step_author.get("name") != pr_name:
-        return False
-    return True
+    step_author = _dict_at(step_meta, "author")
+    pr_author = _dict_at(pr_meta, "author")
+    for key in ("email", "date"):
+        value = _expect_str(pr_author.get(key), non_empty=True)
+        if value is None or step_author.get(key) != value:
+            return False
+    name = _expect_str(pr_author.get("name"), non_empty=True)
+    return name is None or step_author.get("name") == name
 
 
 def _commit_tree_sha(commit: dict[str, Any]) -> str:
     return _expect_sha40(_dict_at(commit, "commit", "tree").get("sha"), strip=True) or ""
 
 
+# Each path maps to (type, mode, SHA). Only a truncated recursive response
+# permits a fallback to walking individual trees. None means unavailable.
+TreeMap = Dict[str, Tuple[str, str, str]]
+TreeCache = Dict[Tuple[str, bool], Union[TreeMap, str, None]]
 VALID_GIT_FILE_MODES = frozenset({"100644", "100755", "120000", "160000"})
 ALLOWED_DIFF_STATUSES = frozenset({"added", "modified", "removed", "renamed", "copied", "changed"})
 
@@ -2185,8 +2059,8 @@ def _fetch_tree_map(
     tree_sha: str,
     *,
     recursive: bool,
-    tree_cache: dict[tuple[str, bool], dict[str, tuple[str, str, str]] | str | None],
-) -> dict[str, tuple[str, str, str]] | str | None:
+    tree_cache: TreeCache,
+) -> TreeMap | str | None:
     key = (tree_sha, recursive)
     if key in tree_cache:
         return tree_cache[key]
@@ -2197,26 +2071,21 @@ def _fetch_tree_map(
         tree_cache[key] = None
         return None
     if res_obj.get("truncated") is True:
-        result: dict[str, tuple[str, str, str]] | str | None = "TRUNCATED" if recursive else None
+        result: TreeMap | str | None = "TRUNCATED" if recursive else None
         tree_cache[key] = result
         return result
-    entries: dict[str, tuple[str, str, str]] = {}
+    entries: TreeMap = {}
     for item in tree_list:
-        item_obj = _expect_dict(item)
-        if item_obj is None:
+        if not isinstance(item, dict):
             continue
-        p = _expect_str(item_obj.get("path"), non_empty=True)
-        t = _expect_str(item_obj.get("type"))
-        m = _expect_str(item_obj.get("mode"))
-        s = _expect_sha40(item_obj.get("sha"))
-        if (
-            p is not None
-            and (recursive or ("/" not in p and p not in (".", "..")))
-            and t is not None
-            and m is not None
-            and s is not None
-        ):
-            entries[p] = (t, m, s)
+        path = _expect_str(item.get("path"), non_empty=True)
+        if path is None or (not recursive and ("/" in path or path in (".", ".."))):
+            continue
+        kind = _expect_str(item.get("type"))
+        mode = _expect_str(item.get("mode"))
+        sha = _expect_sha40(item.get("sha"))
+        if kind is not None and mode is not None and sha is not None:
+            entries[path] = (kind, mode, sha)
     tree_cache[key] = entries
     return entries
 
@@ -2225,7 +2094,7 @@ def _lookup_tree_file_mode(
     repo: str,
     tree_sha: str,
     filepath: str,
-    tree_cache: dict[tuple[str, bool], dict[str, tuple[str, str, str]] | str | None],
+    tree_cache: TreeCache,
 ) -> str:
     if not tree_sha or not filepath:
         return ""
@@ -2233,61 +2102,34 @@ def _lookup_tree_file_mode(
     if any(not seg or seg in (".", "..") for seg in parts):
         return ""
     flat = _fetch_tree_map(repo, tree_sha, recursive=True, tree_cache=tree_cache)
-    flat_map = _expect_dict(flat)
-    if flat_map is not None:
-        entry = flat_map.get(filepath)
-        if entry and entry[0] in ("blob", "commit") and entry[1] in VALID_GIT_FILE_MODES:
-            return entry[1]
+    if isinstance(flat, dict):
+        leaf = flat.get(filepath)
+    elif flat == "TRUNCATED":
+        for segment in parts[:-1]:
+            children = _fetch_tree_map(repo, tree_sha, recursive=False, tree_cache=tree_cache)
+            sub = children.get(segment) if isinstance(children, dict) else None
+            if not sub or sub[:2] != ("tree", "040000"):
+                return ""
+            tree_sha = sub[2]
+        children = _fetch_tree_map(repo, tree_sha, recursive=False, tree_cache=tree_cache)
+        leaf = children.get(parts[-1]) if isinstance(children, dict) else None
+    else:
         return ""
-    if flat != "TRUNCATED":
-        return ""
-    current_tree = tree_sha
-    for segment in parts[:-1]:
-        node_map = _expect_dict(_fetch_tree_map(repo, current_tree, recursive=False, tree_cache=tree_cache))
-        if node_map is None:
-            return ""
-        sub = node_map.get(segment)
-        if not sub or sub[0] != "tree" or sub[1] != "040000":
-            return ""
-        current_tree = sub[2]
-    leaf_map = _expect_dict(_fetch_tree_map(repo, current_tree, recursive=False, tree_cache=tree_cache))
-    if leaf_map is None:
-        return ""
-    leaf = leaf_map.get(parts[-1])
     if leaf and leaf[0] in ("blob", "commit") and leaf[1] in VALID_GIT_FILE_MODES:
         return leaf[1]
     return ""
 
 
-def _canonical_file_proof(
-    entry: dict[str, Any],
-    additions: int,
-    deletions: int,
-    changes: int,
-    status: str,
-) -> tuple[str, Any] | None:
+def _canonical_file_proof(entry: dict[str, Any], changes: int, status: str) -> tuple[str, Any] | None:
     patch = entry.get("patch")
-    sha_hex = _expect_sha40(entry.get("sha")) or ""
-    if (
-        patch in (None, "")
-        and additions == 0
-        and deletions == 0
-        and changes == 0
-        and sha_hex
-        and status == "renamed"
-    ):
-        return ("rename_sha", sha_hex)
-    if (
-        patch in (None, "")
-        and additions == 0
-        and deletions == 0
-        and changes == 0
-        and sha_hex == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
-    ):
-        return ("empty_blob", sha_hex)
-    if complete_patch(entry):
-        return ("patch", patch)
-    return None
+    # The caller has checked that changes is the sum of two nonnegative counts.
+    if patch in (None, "") and changes == 0:
+        sha = _expect_sha40(entry.get("sha"))
+        if sha and status == "renamed":
+            return ("rename_sha", sha)
+        if sha == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391":
+            return ("empty_blob", sha)
+    return ("patch", patch) if complete_patch(entry) else None
 
 
 def _canonical_commit_file_entry(
@@ -2295,7 +2137,7 @@ def _canonical_commit_file_entry(
     entry: Any,
     parent_tree: str,
     commit_tree: str,
-    tree_cache: dict[tuple[str, bool], dict[str, tuple[str, str, str]] | str | None],
+    tree_cache: TreeCache,
 ) -> tuple[Any, ...] | None:
     entry_obj = _expect_dict(entry)
     if entry_obj is None:
@@ -2307,33 +2149,22 @@ def _canonical_commit_file_entry(
     additions = _expect_nonneg_int(entry_obj.get("additions"))
     deletions = _expect_nonneg_int(entry_obj.get("deletions"))
     changes = _expect_nonneg_int(entry_obj.get("changes"))
-    if (
-        filename is None
-        or status is None
-        or previous is None
-        or additions is None
-        or deletions is None
-        or changes is None
-        or status not in ALLOWED_DIFF_STATUSES
-        or changes != additions + deletions
-    ):
+    if filename is None or previous is None or status is None or status not in ALLOWED_DIFF_STATUSES:
         return None
-    if status == "added":
-        old_mode = ""
-    else:
-        if not parent_tree:
-            return None
+    if additions is None or deletions is None or changes is None or changes != additions + deletions:
+        return None
+
+    old_mode = new_mode = ""
+    if status != "added":
         old_path = previous if (status in ("renamed", "copied") and previous) else filename
         old_mode = _lookup_tree_file_mode(repo, parent_tree, old_path, tree_cache)
         if not old_mode:
             return None
-    if status == "removed":
-        new_mode = ""
-    else:
+    if status != "removed":
         new_mode = _lookup_tree_file_mode(repo, commit_tree, filename, tree_cache)
         if not new_mode:
             return None
-    proof = _canonical_file_proof(entry_obj, additions, deletions, changes, status)
+    proof = _canonical_file_proof(entry_obj, changes, status)
     if proof is None:
         return None
     return (filename, previous, status, additions, deletions, changes, old_mode, new_mode, proof)
@@ -2343,7 +2174,7 @@ def _canonical_commit_files(
     repo: str,
     commit_detail: dict[str, Any],
     parent_commit: dict[str, Any] | None,
-    tree_cache: dict[tuple[str, bool], dict[str, tuple[str, str, str]] | str | None],
+    tree_cache: TreeCache,
 ) -> list[tuple[Any, ...]] | None:
     files = _expect_list(commit_detail.get("files"))
     commit_tree = _commit_tree_sha(commit_detail)
@@ -2366,31 +2197,25 @@ def _canonical_commit_files(
         if record[1]:
             covered_paths.add(record[1])
         normalized.append(record)
-    parent_map = (
-        {}
-        if parent_commit is None
-        else (_fetch_tree_map(repo, parent_tree, recursive=True, tree_cache=tree_cache) if parent_tree else None)
-    )
+    if parent_commit is None:
+        parent_map = {}
+    elif parent_tree:
+        parent_map = _fetch_tree_map(repo, parent_tree, recursive=True, tree_cache=tree_cache)
+    else:
+        parent_map = None
     commit_map = _fetch_tree_map(repo, commit_tree, recursive=True, tree_cache=tree_cache)
     if _has_uncovered_tree_diff(
-        repo,
-        parent_tree,
-        commit_tree,
-        parent_map,
-        commit_map,
-        covered_paths,
-        tree_cache,
+        repo, parent_tree, commit_tree, parent_map, commit_map, covered_paths, tree_cache
     ):
         return None
-    normalized.sort()
-    return normalized
+    return sorted(normalized)
 
 
 def _flat_tree_children(
-    flat_map: dict[str, tuple[str, str, str]],
+    flat_map: TreeMap,
     prefix: str,
-) -> dict[str, tuple[str, str, str]]:
-    children: dict[str, tuple[str, str, str]] = {}
+) -> TreeMap:
+    children: TreeMap = {}
     for full_path, entry in flat_map.items():
         if not full_path.startswith(prefix):
             continue
@@ -2409,11 +2234,11 @@ def _flat_tree_children(
 
 def _load_tree_children(
     repo: str,
-    tree_map: dict[str, tuple[str, str, str]] | str | None,
+    tree_map: TreeMap | str | None,
     prefix: str,
     tree_sha: str,
-    tree_cache: dict[tuple[str, bool], dict[str, tuple[str, str, str]] | str | None],
-) -> dict[str, tuple[str, str, str]] | None:
+    tree_cache: TreeCache,
+) -> TreeMap | None:
     flat = _expect_dict(tree_map)
     if flat is not None:
         return _flat_tree_children(flat, prefix)
@@ -2422,39 +2247,36 @@ def _load_tree_children(
     return _expect_dict(_fetch_tree_map(repo, tree_sha, recursive=False, tree_cache=tree_cache))
 
 
+def _file_entry(entry: tuple[str, str, str] | None) -> tuple[str, str, str] | None:
+    return entry if entry and entry[0] in ("blob", "commit") else None
+
+
 def _has_uncovered_tree_diff(
     repo: str,
     parent_tree: str,
     commit_tree: str,
-    parent_map: dict[str, tuple[str, str, str]] | str | None,
-    commit_map: dict[str, tuple[str, str, str]] | str | None,
+    parent_map: TreeMap | str | None,
+    commit_map: TreeMap | str | None,
     covered_paths: set[str],
-    tree_cache: dict[tuple[str, bool], dict[str, tuple[str, str, str]] | str | None],
+    tree_cache: TreeCache,
 ) -> bool:
     if parent_map is None or commit_map is None:
         return True
-    parent_dict = _expect_dict(parent_map)
-    commit_dict = _expect_dict(commit_map)
-    if parent_dict is not None and commit_dict is not None:
-        for path in set(parent_dict) | set(commit_dict):
-            p_entry = parent_dict.get(path)
-            c_entry = commit_dict.get(path)
-            p_file = p_entry if (p_entry and p_entry[0] in ("blob", "commit")) else None
-            c_file = c_entry if (c_entry and c_entry[0] in ("blob", "commit")) else None
-            if p_file != c_file and path not in covered_paths:
-                return True
-        return False
+    if isinstance(parent_map, dict) and isinstance(commit_map, dict):
+        return any(
+            path not in covered_paths and _file_entry(parent_map.get(path)) != _file_entry(commit_map.get(path))
+            for path in parent_map.keys() | commit_map.keys()
+        )
 
+    # At least one recursive tree was truncated. Walk only changed subtrees.
     stack: list[tuple[str, str, str]] = [("", parent_tree, commit_tree)]
     seen: set[tuple[str, str, str]] = set()
-    visited = 0
     while stack:
         prefix, p_sha, c_sha = stack.pop()
         if (prefix, p_sha, c_sha) in seen:
             continue
         seen.add((prefix, p_sha, c_sha))
-        visited += 1
-        if visited > 2000:
+        if len(seen) > 2000:
             return True
         if p_sha and c_sha and p_sha == c_sha:
             continue
@@ -2467,9 +2289,7 @@ def _has_uncovered_tree_diff(
             full_path = f"{prefix}{name}"
             p_entry = p_children.get(name)
             c_entry = c_children.get(name)
-            p_file = p_entry if (p_entry and p_entry[0] in ("blob", "commit")) else None
-            c_file = c_entry if (c_entry and c_entry[0] in ("blob", "commit")) else None
-            if p_file != c_file and full_path not in covered_paths:
+            if full_path not in covered_paths and _file_entry(p_entry) != _file_entry(c_entry):
                 return True
             p_is_tree = bool(p_entry and p_entry[0] == "tree")
             c_is_tree = bool(c_entry and c_entry[0] == "tree")
@@ -2487,6 +2307,19 @@ def _has_uncovered_tree_diff(
 _FILES_COMPLETE_TOKEN = object()
 
 
+def _commit_page_keys(chunk: list[Any]) -> list[tuple[str, str, str]] | None:
+    keys = []
+    for item in chunk:
+        if not isinstance(item, dict):
+            return None
+        name = _expect_str(item.get("filename"), non_empty=True)
+        status = _expect_str(item.get("status"), non_empty=True)
+        if name is None or status is None:
+            return None
+        keys.append((name, status, str(item.get("sha") or "")))
+    return keys
+
+
 def _resolve_commit_detail(repo: str, commit: dict[str, Any]) -> dict[str, Any] | None:
     if commit.get("_files_complete") is _FILES_COMPLETE_TOKEN and _expect_list(commit.get("files")) is not None:
         return commit
@@ -2495,7 +2328,7 @@ def _resolve_commit_detail(repo: str, commit: dict[str, Any]) -> dict[str, Any] 
         return None
     base_detail: dict[str, Any] | None = None
     all_files: list[dict[str, Any]] = []
-    seen_page_keys: tuple[tuple[str, str, str], ...] | None = None
+    previous_keys = None
     for page in range(1, 31):
         detail = _expect_dict(
             request(
@@ -2512,31 +2345,20 @@ def _resolve_commit_detail(repo: str, commit: dict[str, Any]) -> dict[str, Any] 
             base_detail = detail
         if not chunk:
             break
-        page_keys: list[tuple[str, str, str]] = []
-        for item in chunk:
-            item_obj = _expect_dict(item)
-            if item_obj is None:
-                return None
-            fn = _expect_str(item_obj.get("filename"), non_empty=True)
-            st = _expect_str(item_obj.get("status"), non_empty=True)
-            if fn is None or st is None:
-                return None
-            page_keys.append((fn, st, str(item_obj.get("sha") or "")))
-        keys_tuple = tuple(page_keys)
-        if page > 1 and keys_tuple == seen_page_keys:
+        keys = _commit_page_keys(chunk)
+        if keys is None or keys == previous_keys:
             return None
-        seen_page_keys = keys_tuple
+        previous_keys = keys
         all_files.extend(chunk)
         if len(all_files) > 3000:
             return None
         if len(chunk) < 30:
             break
-        if page == 30:
-            return None
-    if base_detail is None:
+    else:
+        # A full last page does not establish that the file list is complete.
         return None
-    stats = _expect_dict(base_detail.get("stats"))
-    if stats is not None and "total" in stats and stats["total"] is not None:
+    stats = _dict_at(base_detail, "stats")
+    if stats.get("total") is not None:
         total = _expect_int(stats["total"])
         if total is None:
             return None
@@ -2570,20 +2392,21 @@ def _rebased_chain_content_matches(
         tree_pairs = [(_commit_tree_sha(s), _commit_tree_sha(p)) for s, p in zip(step_commits, pr_commits)]
         if all(st and st == pt for st, pt in tree_pairs):
             return True
-    step_parent_head = _resolve_commit(repo, base_parent, indexed if indexed is not None else {}) if base_parent else None
-    pr_parent_head = _resolve_commit(repo, pr_base_parent, {}) if pr_base_parent else None
-    tree_cache: dict[tuple[str, bool], dict[str, tuple[str, str, str]] | str | None] = {}
-    for index, (step_commit, pr_commit) in enumerate(zip(step_commits, pr_commits)):
+    if indexed is None:
+        indexed = {}
+    step_parent = _resolve_commit(repo, base_parent, indexed) if base_parent else None
+    pr_parent = _resolve_commit(repo, pr_base_parent, {}) if pr_base_parent else None
+    tree_cache: TreeCache = {}
+    for step_commit, pr_commit in zip(step_commits, pr_commits):
         step_detail = _resolve_commit_detail(repo, step_commit)
         pr_detail = _resolve_commit_detail(repo, pr_commit)
         if step_detail is None or pr_detail is None:
             return False
-        step_parent = step_parent_head if index == 0 else step_commits[index - 1]
-        pr_parent = pr_parent_head if index == 0 else pr_commits[index - 1]
         step_files = _canonical_commit_files(repo, step_detail, step_parent, tree_cache)
         pr_files = _canonical_commit_files(repo, pr_detail, pr_parent, tree_cache)
-        if step_files is None or pr_files is None or step_files != pr_files:
+        if step_files is None or step_files != pr_files:
             return False
+        step_parent, pr_parent = step_commit, pr_commit
     return True
 
 
@@ -2658,7 +2481,6 @@ def _is_ancestor_of_base_parent(
     current: Any = base_parent
     seen: set[str] = set()
     had_multi_parent = False
-    reached_root = False
     while (current_sha := _expect_str(current, non_empty=True)) is not None and current_sha.lower() not in seen:
         lowered = current_sha.lower()
         if lowered == target:
@@ -2667,34 +2489,25 @@ def _is_ancestor_of_base_parent(
         commit = _expect_dict(indexed.get(current_sha))
         if commit is None:
             break
-        parents = []
-        for parent in (commit.get("parents") or []):
-            parent_obj = _expect_dict(parent)
-            parent_sha = _expect_str(parent_obj.get("sha"), non_empty=True) if parent_obj is not None else None
-            if parent_sha is not None:
-                parents.append(parent_sha)
+        parents = [
+            sha for parent in commit.get("parents") or []
+            if (sha := _expect_str(_dict_at(parent).get("sha"), non_empty=True)) is not None
+        ]
         if len(parents) > 1:
             had_multi_parent = True
         if not parents:
-            reached_root = True
+            if not had_multi_parent:
+                return False
             break
         current = parents[0]
-    if reached_root and not had_multi_parent:
-        return False
     return _commit_is_ancestor(repo, base_sha, base_parent)
 
 
 def _single_parent_sha(commit: Any) -> str | None:
-    commit_obj = _expect_dict(commit)
-    if commit_obj is None:
-        return None
-    parents = commit_obj.get("parents") or []
+    parents = _dict_at(commit).get("parents") or []
     if len(parents) != 1:
         return None
-    parent_obj = _expect_dict(parents[0])
-    if parent_obj is None:
-        return None
-    return _expect_str(parent_obj.get("sha"), non_empty=True)
+    return _expect_str(_dict_at(parents[0]).get("sha"), non_empty=True)
 
 
 def _fetch_pr_commit_chain(repo: str, number: int, head_sha: str) -> tuple[list[dict[str, Any]], str] | None:
@@ -2751,23 +2564,21 @@ def _collect_rebased_commits(
     if chain is None:
         return set()
     pr_commits, pr_base_parent = chain
-    earlier_shas: list[str] = []
-    step_commits_rev: list[dict[str, Any]] = []
+    earlier_shas: set[str] = set()
+    step_commits_rev = []
     step_sha = merge_sha
-    base_parent = ""
-    for index in range(len(pr_commits) - 1, -1, -1):
-        pr_commit = pr_commits[index]
-        step_commit = _expect_dict(_resolve_commit(repo, step_sha, indexed) if step_sha else None)
+    for pr_commit in reversed(pr_commits):
+        step_commit = _expect_dict(_resolve_commit(repo, step_sha, indexed)) if step_sha else None
+        if step_commit is None:
+            return set()
         parent_sha = _single_parent_sha(step_commit)
-        if step_commit is None or parent_sha is None:
+        if parent_sha is None or not _rebased_commit_matches(step_commit, pr_commit):
             return set()
-        if not _rebased_commit_matches(step_commit, pr_commit):
-            return set()
+        if step_commits_rev:
+            earlier_shas.add(step_sha)
         step_commits_rev.append(step_commit)
-        if index < len(pr_commits) - 1:
-            earlier_shas.append(step_sha)
-        base_parent = parent_sha
         step_sha = parent_sha
+    base_parent = step_sha
     if not _is_ancestor_of_base_parent(repo, base_sha, base_parent, indexed):
         return set()
     if merge_method != "rebase":
@@ -2776,7 +2587,7 @@ def _collect_rebased_commits(
             repo, step_commits_rev, pr_commits, base_parent, pr_base_parent, indexed
         ):
             return set()
-    return set(earlier_shas)
+    return earlier_shas
 
 
 def _expand_rebased_pull(
@@ -2802,51 +2613,22 @@ def _expand_rebased_pull(
     )
 
 
-def _inspect_commit_association(
-    repo: str,
-    default: str,
-    current: str,
-    commit: dict[str, Any],
-    parents: list[Any],
-    merge_shas: set,
-    pulls_by_merge_sha: dict[str, dict[str, Any]] | None,
-    indexed: dict[str, dict[str, Any]],
-    resolved_methods: dict[int, str],
-    rebased_commits: set[str],
-    acknowledged: dict,
-    strict: bool,
-    signers: set[str] | None,
-) -> str | None:
-    if current in merge_shas:
-        pull = pulls_by_merge_sha.get(current) if pulls_by_merge_sha else None
-        if len(parents) == 1 and pull is not None:
-            _expand_rebased_pull(
-                repo, pull, current, indexed, resolved_methods, rebased_commits, signers
-            )
-        return None
-    related = request("GET", f"/repos/{repo}/commits/{current}/pulls", allow=(404,)) or []
-    matched = [
-        p
-        for p in related
-        if p.get("merged_at")
-        and _dict_at(p, "base").get("ref") == default
-        and p.get("merge_commit_sha") == current
+# Direct pushes and merged pull requests
+
+def _associated_pulls(repo: str, default: str, sha: str) -> list[dict[str, Any]]:
+    related = request("GET", f"/repos/{repo}/commits/{sha}/pulls", allow=(404,)) or []
+    return [
+        pull for pull in related
+        if pull.get("merged_at")
+        and _dict_at(pull, "base").get("ref") == default
+        and pull.get("merge_commit_sha") == sha
     ]
-    if matched:
-        if len(parents) == 1:
-            for p in matched:
-                _expand_rebased_pull(
-                    repo,
-                    p,
-                    current,
-                    indexed,
-                    resolved_methods,
-                    rebased_commits,
-                    signers,
-                    allow_comment_lookup=True,
-                )
-        return None
-    subject = (_dict_at(commit, "commit").get("message") or "").splitlines()[0]
+
+
+def _direct_push_finding(
+    current: str, default: str, commit: dict[str, Any], acknowledged: dict, strict: bool
+) -> str | None:
+    subject = next(iter((_dict_at(commit, "commit").get("message") or "").splitlines()), "") or "(no message)"
     note = str(acknowledged.get(current) or acknowledged.get(current[:7]) or "")
     message = f"{current[:7]} on {default} is not associated with a merged pull request: {subject}"
     if note:
@@ -2856,6 +2638,43 @@ def _inspect_commit_association(
         return message
     print(f"warning: {message}")
     return None
+
+
+def _branch_commits(repo: str, default: str) -> list[dict[str, Any]]:
+    return request("GET", f"/repos/{repo}/commits", params={"sha": default, "per_page": 100}) or []
+
+
+def _first_parent_window(
+    repo: str, default: str, current: str, indexed: dict[str, dict[str, Any]],
+    baseline_sha: str, limit: int, rebased_commits: set[str], findings: list[str],
+) -> Iterator[tuple[str, dict[str, Any], int]]:
+    """Fetch missing ancestors and count only independent merges or pushes toward the window."""
+    seen: set[str] = set()
+    visited = 0
+    max_steps = max(limit * 20, 2000)
+    while current and visited < limit:
+        if current in seen:
+            problem = "forms a commit parent cycle"
+            break
+        if baseline_sha and current.lower() == baseline_sha:
+            return
+        seen.add(current)
+        if len(seen) > max_steps:
+            problem = f"exceeded direct-push traversal limit ({max_steps})"
+            break
+        commit = _resolve_commit(repo, current, indexed)
+        if commit is None:
+            problem = "could not be resolved"
+            break
+        parents = [parent.get("sha") for parent in (commit.get("parents") or [])]
+        # The caller adds verified rebase intermediates as it examines each merge.
+        if current not in rebased_commits:
+            visited += 1
+            yield current, commit, len(parents)
+        current = parents[0] if parents else ""
+    else:
+        return
+    findings.append(f"{current[:7]} on {default} {problem}; the direct-push audit is incomplete")
 
 
 def scan_direct_pushes(
@@ -2872,87 +2691,47 @@ def scan_direct_pushes(
     first_parent: set[str] | None = None,
     signers: set[str] | None = None,
 ) -> list[str]:
-    # Only main's first-parent chain is evidence of a push that bypassed the entry;
-    # scanning the raw commit listing both misses chain commits behind a long branch
-    # merge and reports side-branch commits that never reached main on their own.
-    # Committer dates are attacker-controlled and cannot exclude a direct push, so the
-    # walk checks every first-parent commit in the bounded window and stops early
-    # only at a trusted baseline SHA. The listing is reverse-chronological over side
-    # branches too, so ancestors missing from it are fetched one by one rather than
-    # silently ending the walk.
+    """Audit the first-parent chain. Commit times cannot establish a safe cutoff."""
     indexed: dict[str, dict[str, Any]] = {}
     if listing is None:
-        listing = request("GET", f"/repos/{repo}/commits",
-                          params={"sha": default, "per_page": 100}) or []
+        listing = _branch_commits(repo, default)
     for commit in listing:
         indexed.setdefault(commit["sha"], commit)
     resolved_methods: dict[int, str] = dict(pull_methods or {})
     findings: list[str] = []
     rebased_commits: set[str] = set()
-    seen_shas: set[str] = set()
-    current, visited, steps = (listing[0]["sha"] if listing else ""), 0, 0
-    max_steps = max(limit * 20, 2000)
-    while current and visited < limit:
-        if current in seen_shas:
-            findings.append(
-                f"{current[:7]} on {default} forms a commit parent cycle; "
-                "the direct-push audit is incomplete"
-            )
-            break
-        seen_shas.add(current)
-        if baseline_sha and current.lower() == baseline_sha:
-            break
-        steps += 1
-        if steps > max_steps:
-            findings.append(
-                f"{current[:7]} on {default} exceeded direct-push traversal limit ({max_steps}); "
-                "the direct-push audit is incomplete"
-            )
-            break
-        commit = _resolve_commit(repo, current, indexed)
-        if commit is None:
-            findings.append(f"{current[:7]} on {default} could not be resolved; "
-                            f"the direct-push audit is incomplete")
-            break
-        parents = [parent.get("sha") for parent in (commit.get("parents") or [])]
-        next_sha = parents[0] if parents else ""
-        if current not in rebased_commits:
-            visited += 1
-            finding = _inspect_commit_association(
-                repo,
-                default,
-                current,
-                commit,
-                parents,
-                merge_shas,
-                pulls_by_merge_sha,
-                indexed,
-                resolved_methods,
-                rebased_commits,
-                acknowledged,
-                strict,
-                signers,
-            )
+    tip = listing[0]["sha"] if listing else ""
+    for sha, commit, parent_count in _first_parent_window(
+        repo, default, tip, indexed, baseline_sha, limit, rebased_commits, findings
+    ):
+        known_merge = sha in merge_shas
+        if known_merge:
+            pull = pulls_by_merge_sha.get(sha) if pulls_by_merge_sha else None
+            if pull is None:
+                continue
+            pulls = [pull]
+        else:
+            pulls = _associated_pulls(repo, default, sha)
+        if not pulls:
+            finding = _direct_push_finding(sha, default, commit, acknowledged, strict)
             if finding is not None:
                 findings.append(finding)
-        current = next_sha
+        elif parent_count == 1:
+            for pull in pulls:
+                _expand_rebased_pull(
+                    repo, pull, sha, indexed, resolved_methods, rebased_commits, signers,
+                    allow_comment_lookup=not known_merge,
+                )
     return findings
 
 
 def _load_audit_policy(
     repo: str, default: str, policy_ref: str | None, policy_file: str | None
 ) -> tuple[dict[str, Any], bool]:
-    if policy_file:
-        policy = _load_policy_file(policy_file)
-        verify_script(repo, default)
-        return policy, True
-    if policy_ref:
-        policy = load_policy(repo, policy_ref)
-        verify_script(repo, policy_ref)
-        return policy, True
-    policy = load_policy(repo, default)
-    verify_script(repo, default)
-    return policy, False
+    ref = default if policy_file else policy_ref or default
+    policy = _load_policy_file(policy_file) if policy_file else load_policy(repo, ref)
+    verify_script(repo, ref)
+    return policy, bool(policy_file or policy_ref)
 
 
 def _resolve_audit_scope(
@@ -3038,12 +2817,10 @@ def _fetch_audited_pulls(repo: str, limit: int, since: str, ignored: set[str]) -
 def _audit_pull_verdicts(
     repo: str, audited_pulls: list[dict[str, Any]], signers: set[str]
 ) -> tuple[int, dict[int, str], list[str]]:
-    checked = 0
     pull_methods: dict[int, str] = {}
     violations: list[str] = []
     for pull in audited_pulls:
         number = pull["number"]
-        checked += 1
         head = pull["head"]["sha"]
         merge_sha = pull.get("merge_commit_sha")
         comments = paginate(f"/repos/{repo}/issues/{number}/comments")
@@ -3057,7 +2834,7 @@ def _audit_pull_verdicts(
                 method = _expect_str(verdict.get("merge_method"))
                 if method is not None:
                     pull_methods[number_int] = method
-    return checked, pull_methods, violations
+    return len(audited_pulls), pull_methods, violations
 
 
 def _audit_ancestry_rollbacks(
@@ -3110,11 +2887,7 @@ def audit(
     checked, pull_methods, verdict_violations = _audit_pull_verdicts(repo, audited_pulls, signers)
     violations.extend(verdict_violations)
 
-    listing = request(
-        "GET",
-        f"/repos/{repo}/commits",
-        params={"sha": default, "per_page": 100},
-    ) or []
+    listing = _branch_commits(repo, default)
     default_pulls = [
         pull for pull in audited_pulls if _dict_at(pull, "base").get("ref") == default
     ]
@@ -3122,39 +2895,20 @@ def audit(
         repo, default, listing, default_pulls, baseline_sha
     )
     violations.extend(rollback_violations)
-    violations.extend(
-        _audit_force_pushes(
-            repo,
-            default,
-            since,
-            acknowledged,
-            baseline_sha=baseline_sha,
-            baseline_verified=baseline_verified,
-            strict=strict,
-        )
-    )
+    violations.extend(_audit_force_pushes(
+        repo, default, since, acknowledged,
+        baseline_sha=baseline_sha, baseline_verified=baseline_verified, strict=strict,
+    ))
     pulls_by_merge_sha = {
         pull["merge_commit_sha"]: pull
         for pull in default_pulls
         if pull.get("merge_commit_sha")
     }
-    merge_shas = set(pulls_by_merge_sha)
-    violations.extend(
-        scan_direct_pushes(
-            repo,
-            default,
-            merge_shas,
-            acknowledged,
-            strict,
-            direct_limit,
-            baseline_sha=baseline_sha,
-            listing=listing,
-            pulls_by_merge_sha=pulls_by_merge_sha,
-            pull_methods=pull_methods,
-            first_parent=first_parent,
-            signers=signers,
-        )
-    )
+    violations.extend(scan_direct_pushes(
+        repo, default, set(pulls_by_merge_sha), acknowledged, strict, direct_limit,
+        baseline_sha=baseline_sha, listing=listing, pulls_by_merge_sha=pulls_by_merge_sha,
+        pull_methods=pull_methods, first_parent=first_parent, signers=signers,
+    ))
     print(f"audited {checked} merged pull requests since {since or 'the beginning'}")
     if violations:
         for item in violations:
@@ -3187,7 +2941,8 @@ def main() -> int:
     parser.add_argument("--policy-ref", help="trusted git ref for audit policy and script verification")
     parser.add_argument(
         "--policy-file",
-        help="trusted local policy JSON file (outside the PR worktree) for --audit or initial --pr bootstrap (when default branch returns 404)",
+        help="trusted local policy JSON file (outside the PR worktree) for --audit or "
+             "initial --pr bootstrap (when default branch returns 404)",
     )
     args = parser.parse_args()
     if not args.repo:
