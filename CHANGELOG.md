@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New check for copied code: a pull request that adds 10 or more lines which already stand
+  elsewhere in the repository gets a warning with both places. Moved code does not count.
+- New check for silenced errors: a new handler that catches everything and says nothing gets
+  a warning. A comment inside the handler that gives the reason is enough.
+- `mode: ratchet` also runs the documentation check, and all checks run even when one fails.
 - `governance.py` is split: the checks stay, installing, copying and comparing moved to
   `hook_install.py`. The commands and results are the same. Private repositories that keep
   a copy of the hooks refuse files over 600 lines, and the old file had 796.
