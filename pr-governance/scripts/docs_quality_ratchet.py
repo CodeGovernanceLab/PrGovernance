@@ -9,6 +9,9 @@ Blocks newly introduced documentation anti-patterns without failing on legacy de
   5. Optional English-only prose enforcement (--language en)
   6. Active doc line-count ratchet (--max-lines, default 300; existing oversized
      docs cannot grow taller)
+  7. A deleted or renamed file that an active doc still names in backticks
+  8. AGENTS.md over 8,000 characters, unless it was longer before (one long line
+     escapes a line limit)
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ IGNORED_DIR_PARTS = {
 }
 HISTORICAL_DIR_PARTS = {"archive", "archives", "adr", "adrs", "research", "evidence"}
 HISTORICAL_NAMES = {"changelog.md", "history.md", "releases.md"}
+MAX_AGENTS_CHARS = 8000
 SELF_NAMES = {"docs_quality_ratchet.py", "test_docs_quality_ratchet.py"}
 
 ABS_HOST_PATH_RE = re.compile(
@@ -235,6 +239,54 @@ def evaluate_line_counts(
     return violations
 
 
+def evaluate_agents_size(path: str, base_text: str | None, head_text: str) -> list[str]:
+    """Agent instructions are read in every session, so their total length counts, not their lines."""
+    size = len(head_text)
+    if Path(path).name != "AGENTS.md" or size <= max(MAX_AGENTS_CHARS, len(base_text or "")):
+        return []
+    return [f"{path}: {size} characters (limit {MAX_AGENTS_CHARS}); remove rules that a check already enforces."]
+
+
+def removed_paths(repo: Path, base_ref: str, head_ref: str) -> list[str]:
+    """Old paths of the files that this pull request deletes or renames."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--name-status", "-z", "-M", "--diff-filter=DR", base_ref, head_ref],
+        capture_output=True, text=True, errors="surrogateescape", check=True,
+    )
+    fields, paths = iter(proc.stdout.split("\0")), []
+    for status in fields:
+        if status:
+            paths.append(next(fields))
+            if status.startswith("R"):
+                next(fields)
+    return paths
+
+
+def evaluate_removed_paths(repo: Path, removed: list[str], head_ref: str) -> list[str]:
+    """Active docs that still name a removed file in backticks."""
+    if not removed:
+        return []
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "grep", "-z", "-n", "-I", "-F", "-f", "-", head_ref, "--", "*.md"],
+        input="".join(f"`{path}`\n" for path in removed),
+        capture_output=True, text=True, errors="surrogateescape", check=False,
+    )
+    if proc.returncode > 1:
+        raise RuntimeError(f"git grep failed: {proc.stderr.strip()}")
+    violations: list[str] = []
+    for hit in proc.stdout.splitlines():
+        name, line_no, text = hit.split("\0", 2)
+        rel_path = name.removeprefix(f"{head_ref}:")
+        if not is_doc_path(rel_path) or is_historical_doc(rel_path):
+            continue
+        for path in removed:
+            if f"`{path}`" in text:
+                violations.append(
+                    f"{rel_path}:{line_no}: names `{path}`, which this pull request removes or renames; update the text."
+                )
+    return violations
+
+
 def git_merge_base(repo: Path, base_ref: str, head_ref: str) -> str:
     proc = subprocess.run(
         ["git", "-C", str(repo), "merge-base", base_ref, head_ref],
@@ -289,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     fenced_by_file: dict[str, set[int]] = {}
     base_counts: dict[str, int | None] = {}
     head_counts: dict[str, int] = {}
+    agents_size: list[str] = []
     for rel in changed_docs:
         head_txt = git_show_text(args.repo, args.head_ref, rel)
         if head_txt is not None:
@@ -296,8 +349,12 @@ def main(argv: list[str] | None = None) -> int:
             head_counts[rel] = len(head_txt.splitlines())
         base_txt = git_show_text(args.repo, merge_base, rel)
         base_counts[rel] = None if base_txt is None else len(base_txt.splitlines())
+        agents_size.extend(evaluate_agents_size(rel, base_txt, head_txt or ""))
 
-    violations = evaluate_added_lines(
+    violations = agents_size + evaluate_removed_paths(
+        args.repo, removed_paths(args.repo, merge_base, args.head_ref), args.head_ref
+    )
+    violations += evaluate_added_lines(
         added_lines,
         language=args.language,
         fenced_by_file=fenced_by_file,

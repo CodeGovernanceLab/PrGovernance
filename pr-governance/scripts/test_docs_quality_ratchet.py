@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 import docs_quality_ratchet as dqr
 
@@ -125,6 +128,70 @@ class DocsQualityRatchetTests(unittest.TestCase):
             ),
             [],
         )
+
+
+class RemovedPathTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.git("init", "-q")
+        self.write("tools/gate.py", "print('a gate with enough text to be found as a rename')\n" * 5)
+        self.write("docs/ops.md", "Run `tools/gate.py` and `tools/gate.py --all`.\nSee [gate](https://example.com).\n")
+        self.write("docs/adr/0001-gate.md", "We chose `tools/gate.py`.\n")
+        self.write("docs/ü name.md", "Also `tools/gate.py`: the gate.\n")
+        self.base = self.commit()
+
+    def git(self, *args):
+        config = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="]
+        return subprocess.run(["git", "-C", str(self.repo), *config, *args], capture_output=True, text=True, check=True).stdout
+
+    def write(self, name, text):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        return self.git("rev-parse", "HEAD").strip()
+
+    def findings(self):
+        head = self.commit()
+        return dqr.evaluate_removed_paths(self.repo, dqr.removed_paths(self.repo, self.base, head), head)
+
+    def run_main(self):
+        return dqr.main(["--repo", str(self.repo), "--base-ref", self.base])
+
+    def test_deleted_file_named_in_active_docs_blocks(self):
+        (self.repo / "tools/gate.py").unlink()
+        found = self.findings()
+        self.assertEqual([item.split(": names")[0] for item in found], ["docs/ops.md:1", "docs/ü name.md:1"])
+        self.assertEqual(self.run_main(), 1)
+
+    def test_renamed_file_blocks_until_the_text_is_updated(self):
+        self.git("mv", "tools/gate.py", "tools/door.py")
+        self.assertEqual(len(self.findings()), 2)
+        for name in ("docs/ops.md", "docs/ü name.md"):
+            self.write(name, (self.repo / name).read_text(encoding="utf-8").replace("gate.py", "door.py"))
+        self.assertEqual(self.findings(), [])
+        self.assertEqual(self.run_main(), 0)
+
+    def test_old_dead_paths_and_additions_do_not_block(self):
+        self.write("docs/new.md", "Never existed: `tools/other.py`.\n")
+        self.assertEqual(self.findings(), [])
+        self.assertEqual(self.run_main(), 0)
+
+    def test_agents_size_blocks_growth_over_the_limit_only(self):
+        long, longer = "x" * 8001, "x" * 8002
+        self.assertEqual(dqr.evaluate_agents_size("AGENTS.md", None, "x" * 8000), [])
+        self.assertEqual(len(dqr.evaluate_agents_size("AGENTS.md", None, long)), 1)
+        self.assertEqual(dqr.evaluate_agents_size("AGENTS.md", longer, long), [])
+        self.assertEqual(len(dqr.evaluate_agents_size("AGENTS.md", long, longer)), 1)
+        self.assertEqual(dqr.evaluate_agents_size("docs/big.md", None, longer), [])
+        self.write("AGENTS.md", long)
+        self.commit()
+        self.assertEqual(self.run_main(), 1)
 
 
 if __name__ == "__main__":
