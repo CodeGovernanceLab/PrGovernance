@@ -213,12 +213,34 @@ organization community-health files.
 | `scripts/complexity_ratchet.py` | Python McCabe complexity and function-length ratchet |
 | `scripts/test_integrity_ratchet.py` | blocks newly added unreasoned test skips and bare suppressions |
 | `scripts/docs_quality_ratchet.py` | blocks newly added doc anti-patterns (host paths, diary headings, audit tags, filler, line-count growth, docs naming a removed file, `AGENTS.md` over 8,000 characters; optional `--language en`) |
+| `scripts/copy_ratchet.py` | names newly added code (10 or more equal lines) that stands elsewhere in the repository; a warning by default |
+| `scripts/silent_error_ratchet.py` | names new handlers that catch every error and say nothing; a comment in the handler keeps it; a warning by default |
 | `scripts/workflow_name_ratchet.py` | advisory workflow `secrets.*` / `vars.*` naming check |
 | `scripts/install-gitleaks.sh` | checksum-verified Gitleaks 8.30.1 |
 | `.gitleaks.toml` | organization rules and narrow synthetic allowlists |
 | `policy.schema.json` | `pr-governance/v3` schema |
 | `policy.default.json` | starting policy |
 | `templates/` | caller workflows to copy into a repository |
+
+## Structural checks
+
+Put the step into a job that is a required check, usually `Repository hygiene`. A job of its
+own blocks nothing until the rule set names it. The checkout needs the complete history.
+
+```yaml
+- uses: actions/checkout@<sha>
+  with:
+    fetch-depth: 0
+    persist-credentials: false
+- name: Structural checks
+  if: github.event_name == 'pull_request'
+  uses: CodeGovernanceLab/PrGovernance/pr-governance@<sha>
+  with:
+    mode: ratchet
+```
+
+Only what a pull request makes worse is reported; old code stays as it is. Copies and
+silent errors warn first. Set `copies-report-only: "false"` to make them block.
 
 ## Wiring a repository
 
