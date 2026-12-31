@@ -20,6 +20,14 @@ inputs:
     description: "Warn instead of failing on structural ratchet violations"
     required: false
     default: "false"
+  copies-report-only:
+    description: "Only warn about newly copied code and newly silenced errors in ratchet mode"
+    required: false
+    default: "true"
+  docs-language:
+    description: "Prose language of the documentation in ratchet mode ('any' or 'en')"
+    required: false
+    default: "any"
   remediation-hint:
     description: "Optional repository-specific remediation guidance for ratchet mode"
     required: false
@@ -116,36 +124,51 @@ runs:
         if-no-files-found: error
         retention-days: 3
 
-    - name: Run structural ratchets (file size, complexity, function length, test integrity)
+    - name: Run structural ratchets (size, complexity, tests, docs, copies, silent errors)
       if: inputs.mode == 'ratchet'
       shell: bash
       env:
         GOVERNANCE_ACTION_PATH: ${{ github.action_path }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         MAX_LINES: ${{ inputs.max-lines }}
         MAX_COMPLEXITY: ${{ inputs.max-complexity }}
         MAX_FUNCTION_LINES: ${{ inputs.max-function-lines }}
         REPORT_ONLY: ${{ inputs.report-only }}
+        COPIES_REPORT_ONLY: ${{ inputs.copies-report-only }}
+        DOCS_LANGUAGE: ${{ inputs.docs-language }}
         REMEDIATION_HINT: ${{ inputs.remediation-hint }}
       run: |
         set -euo pipefail
-        base="$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH")"
-        head="$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH")"
-        if [[ -z "$base" || -z "$head" ]]; then
+        if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" ]]; then
           echo "ratchet: skipped (not a pull_request event)"
           exit 0
         fi
-        common_flags=()
+        report_flags=()
         if [[ "$REPORT_ONLY" == "true" ]]; then
-          common_flags+=(--report-only)
+          report_flags+=(--report-only)
         fi
+        hint_flags=()
         if [[ -n "$REMEDIATION_HINT" ]]; then
-          common_flags+=(--hint "$REMEDIATION_HINT")
+          hint_flags+=(--hint "$REMEDIATION_HINT")
         fi
-        python3 "$GOVERNANCE_ACTION_PATH/scripts/file_size_ratchet.py" \
-          --repo "$GITHUB_WORKSPACE" --base-ref "$base" --head-ref "$head" \
-          --max-lines "$MAX_LINES" "${common_flags[@]}"
-        python3 "$GOVERNANCE_ACTION_PATH/scripts/complexity_ratchet.py" \
-          --repo "$GITHUB_WORKSPACE" --base-ref "$base" --head-ref "$head" \
-          --max-complexity "$MAX_COMPLEXITY" --max-function-lines "$MAX_FUNCTION_LINES" "${common_flags[@]}"
-        python3 "$GOVERNANCE_ACTION_PATH/scripts/test_integrity_ratchet.py" \
-          --repo "$GITHUB_WORKSPACE" --base-ref "$base" --head-ref "$head"
+        copies_flags=()
+        if [[ "$REPORT_ONLY" == "true" || "$COPIES_REPORT_ONLY" == "true" ]]; then
+          copies_flags+=(--report-only)
+        fi
+        # Run every check, so that one push shows all of them.
+        failed=0
+        check() {
+          local script="$1"
+          shift
+          python3 "$GOVERNANCE_ACTION_PATH/scripts/$script" \
+            --repo "$GITHUB_WORKSPACE" --base-ref "$BASE_SHA" --head-ref "$HEAD_SHA" "$@" || failed=1
+        }
+        check file_size_ratchet.py --max-lines "$MAX_LINES" "${report_flags[@]}" "${hint_flags[@]}"
+        check complexity_ratchet.py --max-complexity "$MAX_COMPLEXITY" \
+          --max-function-lines "$MAX_FUNCTION_LINES" "${report_flags[@]}" "${hint_flags[@]}"
+        check test_integrity_ratchet.py
+        check docs_quality_ratchet.py --language "$DOCS_LANGUAGE" "${report_flags[@]}"
+        check copy_ratchet.py "${copies_flags[@]}"
+        check silent_error_ratchet.py "${copies_flags[@]}"
+        exit "$failed"
