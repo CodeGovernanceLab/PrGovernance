@@ -224,6 +224,9 @@ organization community-health files.
 
 ## Structural checks
 
+`mode: scan` runs them too on every pull request. Use the separate step only where the
+secret scan does not use this action, or for other limits; then set `ratchet: "false"` there.
+
 Put the step into a job that is a required check, usually `Repository hygiene`. A job of its
 own blocks nothing until the rule set names it. The checkout needs the complete history.
 

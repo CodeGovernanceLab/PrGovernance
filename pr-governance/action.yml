@@ -32,6 +32,10 @@ inputs:
     description: "Optional repository-specific remediation guidance for ratchet mode"
     required: false
     default: ""
+  ratchet:
+    description: "In scan mode, also run the structural checks on a pull request ('true' or 'false')"
+    required: false
+    default: "true"
   full-history:
     description: "Scan every fetched branch and its complete history"
     required: false
@@ -125,7 +129,7 @@ runs:
         retention-days: 3
 
     - name: Run structural ratchets (size, complexity, tests, docs, copies, silent errors)
-      if: inputs.mode == 'ratchet'
+      if: inputs.mode == 'ratchet' || (inputs.mode == 'scan' && inputs.ratchet == 'true')
       shell: bash
       env:
         GOVERNANCE_ACTION_PATH: ${{ github.action_path }}

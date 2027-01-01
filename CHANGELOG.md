@@ -6,6 +6,8 @@
   elsewhere in the repository gets a warning with both places. Moved code does not count.
 - New check for silenced errors: a new handler that catches everything and says nothing gets
   a warning. A comment inside the handler that gives the reason is enough.
+- `mode: scan` now also runs the structural checks on pull requests, so a repository gets
+  them with the version update, inside its required `Gitleaks` job. `ratchet: "false"` turns them off.
 - `mode: ratchet` also runs the documentation check, and all checks run even when one fails.
 - `governance.py` is split: the checks stay, installing, copying and comparing moved to
   `hook_install.py`. The commands and results are the same. Private repositories that keep
