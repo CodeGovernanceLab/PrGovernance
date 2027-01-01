@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.15.0
 
 - New check for copied code: a pull request that adds 10 or more lines which already stand
   elsewhere in the repository gets a warning with both places. Moved code does not count.
@@ -9,6 +9,8 @@
 - `mode: scan` now also runs the structural checks on pull requests, so a repository gets
   them with the version update, inside its required `Gitleaks` job. `ratchet: "false"` turns them off.
 - `mode: ratchet` also runs the documentation check, and all checks run even when one fails.
+- The documentation check blocks a pull request that removes a file which a document still names,
+  and limits `AGENTS.md` by characters as well as by lines.
 - `governance.py` is split: the checks stay, installing, copying and comparing moved to
   `hook_install.py`. The commands and results are the same. Private repositories that keep
   a copy of the hooks refuse files over 600 lines, and the old file had 796.
