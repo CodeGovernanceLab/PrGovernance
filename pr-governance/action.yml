@@ -32,6 +32,10 @@ inputs:
     description: "Optional repository-specific remediation guidance for ratchet mode"
     required: false
     default: ""
+  ratchet:
+    description: "In scan mode, 'auto' also runs the structural checks on a pull request unless a workflow of the repository already does; 'false' turns that off"
+    required: false
+    default: "auto"
   full-history:
     description: "Scan every fetched branch and its complete history"
     required: false
@@ -125,10 +129,11 @@ runs:
         retention-days: 3
 
     - name: Run structural ratchets (size, complexity, tests, docs, copies, silent errors)
-      if: inputs.mode == 'ratchet'
+      if: inputs.mode == 'ratchet' || (inputs.mode == 'scan' && inputs.ratchet == 'auto')
       shell: bash
       env:
         GOVERNANCE_ACTION_PATH: ${{ github.action_path }}
+        MODE: ${{ inputs.mode }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         MAX_LINES: ${{ inputs.max-lines }}
@@ -142,6 +147,11 @@ runs:
         set -euo pipefail
         if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" ]]; then
           echo "ratchet: skipped (not a pull_request event)"
+          exit 0
+        fi
+        own='mode: *["'"'"']?ratchet|reusable-hygiene-and-ratchet\.yml'
+        if [[ "$MODE" == "scan" ]] && grep -rqsE "$own" "$GITHUB_WORKSPACE/.github/workflows"; then
+          echo "ratchet: skipped (a workflow of this repository runs it)"
           exit 0
         fi
         # The base branch may have moved on; compare with the commit where the branch left it.
