@@ -25,6 +25,13 @@ EMPTY_CATCH_RE = re.compile(r"\bcatch\b\s*(\([^)]*\))?\s*\{\s*\}")
 TYPED_EXTS = {".java", ".kt"}
 BROAD_TYPE_RE = re.compile(r"\b(?:Exception|Throwable)\b")
 EMPTY_PROMISE_CATCH_RE = re.compile(r"\.catch\(\s*(?:\(\s*\w*\s*\)|\w+)\s*=>\s*\{\s*\}\s*\)")
+# Comments and strings, longest form first. Quotes end with the line, so an apostrophe in text stays harmless.
+TEXT_RE = re.compile(
+    r"//[^\n]*|/\*.*?\*/"
+    r'|""".*?"""|"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`",
+    re.DOTALL,
+)
 Handler = tuple[int, int, str]
 BROAD = {"Exception", "BaseException"}
 HINT = "Catch the expected error type, report the error, or say in a comment inside the handler why it may be ignored."
@@ -59,6 +66,17 @@ def _is_suppress_all(node: ast.AST) -> bool:
     return False
 
 
+def _explained(lines: list[str], node: ast.stmt | ast.ExceptHandler) -> bool:
+    """Tell whether a comment stands inside the handler, also after its last statement."""
+    if "#" in "\n".join(lines[node.lineno - 1:node.end_lineno]):
+        return True
+    for line in lines[node.end_lineno:]:
+        text = line.strip()
+        if text:
+            return text.startswith("#") and len(line) - len(line.lstrip()) > node.col_offset
+    return False
+
+
 def _python_handlers(source: str) -> list[Handler]:
     try:
         tree = ast.parse(source)
@@ -72,13 +90,19 @@ def _python_handlers(source: str) -> list[Handler]:
             silent = broad and all(_says_nothing(stmt) for stmt in node.body)
         else:
             silent = _is_suppress_all(node)
-        if silent and "#" not in "\n".join(lines[node.lineno - 1:node.end_lineno]):
+        if silent and not _explained(lines, node):
             last = node.end_lineno if isinstance(node, ast.ExceptHandler) else node.lineno
             found.append((node.lineno, last, " ".join(" ".join(lines[node.lineno - 1:last]).split())))
     return found
 
 
+def _blank_text(match: re.Match[str]) -> str:
+    """Hide the content but keep one mark and every line break, so a commented catch is not empty."""
+    return "#" + "".join(char if char == "\n" else " " for char in match.group(0)[1:])
+
+
 def _brace_handlers(source: str, *, typed: bool) -> list[Handler]:
+    source = TEXT_RE.sub(_blank_text, source)
     found: list[Handler] = []
     for pattern in (EMPTY_CATCH_RE, EMPTY_PROMISE_CATCH_RE):
         for match in pattern.finditer(source):
