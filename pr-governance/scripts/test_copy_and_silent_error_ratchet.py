@@ -79,6 +79,24 @@ class SilentErrorTests(unittest.TestCase):
             self.assertEqual(self.lines("A.java", source % name), expected, name)
         self.assertEqual(self.lines("A.kt", "try { run() } catch (e: Exception) {}\n"), [1])
 
+    def test_catch_in_comments_and_strings_is_no_handler(self):
+        for text in ("// catch (e) {}", "/* a\n catch (e) {} */", "const s = 'catch (e) {}';",
+                     'const s = "a \\" catch (e) {}";', "const s = `a\ncatch (e) {}`;",
+                     "// p.catch(() => {})"):
+            self.assertEqual(self.lines("a.ts", text + "\n"), [], text)
+        for before in ("const s = 'https://a.example';", "// don't", "/* ` */", 'const s = "/*";'):
+            source = before + "\ntry { run(); } catch (e) {}\n"
+            self.assertEqual(self.lines("a.ts", source), [2], before)
+        for reason in ("// expected", "/* expected */"):
+            self.assertEqual(self.lines("a.ts", "try { run(); } catch (e) { %s\n}\n" % reason), [], reason)
+
+    def test_comment_after_the_last_line_of_a_python_handler(self):
+        source = "def f():\n    try:\n        run()\n    except Exception:\n        pass\n"
+        self.assertEqual(self.lines("a.py", source + "        # the cache is optional\n"), [])
+        self.assertEqual(self.lines("a.py", source + "\n        # the cache is optional\n"), [])
+        self.assertEqual(self.lines("a.py", source + "    # next step\n    run()\n"), [4])
+        self.assertEqual(self.lines("a.py", source + "    run()\n        # late\n"), [4])
+
     def test_old_and_moved_handlers_stay_quiet(self):
         source = "try:\n    run()\nexcept Exception:\n    pass\n"
         self.assertEqual(self.lines("a.py", "x = 1\n" + source, base=source), [])
